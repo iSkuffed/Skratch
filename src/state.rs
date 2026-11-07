@@ -12,13 +12,16 @@ pub enum NowPanel {
     UpNext,
     Library,
     Visualizer,
+    /// The picture of a track that has one; the tab is only there for those.
+    Video,
 }
 
 impl NowPanel {
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
         Self::Details,
         Self::Lyrics,
         Self::Visualizer,
+        Self::Video,
         Self::UpNext,
         Self::Library,
     ];
@@ -30,6 +33,7 @@ impl NowPanel {
             Self::UpNext => "Up next",
             Self::Library => "Library",
             Self::Visualizer => "Visualizer",
+            Self::Video => "Video",
         }
     }
 
@@ -42,7 +46,21 @@ impl NowPanel {
     /// Tabs that slide quick options out to their right: the two stage tabs, and the lists
     /// (which bring out the selection controls).
     pub fn has_flyout(self) -> bool {
-        !matches!(self, Self::Details)
+        !matches!(self, Self::Details | Self::Video)
+    }
+}
+
+/// Playing the picture of videos.
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct VideoSettings {
+    /// A track that has a picture opens on the Video tab when it starts.
+    pub auto_open: bool,
+}
+
+impl Default for VideoSettings {
+    fn default() -> Self {
+        Self { auto_open: true }
     }
 }
 
@@ -312,6 +330,9 @@ pub struct SavedState {
     pub volume: f64,
     pub download_source: Option<std::path::PathBuf>,
     pub download_format: skratch::download::DownloadFormat,
+    /// How sharp a downloaded video may be.
+    pub download_quality: skratch::download::VideoQuality,
+    pub video: VideoSettings,
     /// Tracks start on a single click unless this is set.
     pub double_click: bool,
     /// Filename pattern for "Fix tags from filenames"; blank means the default.

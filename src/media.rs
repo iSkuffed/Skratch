@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver};
 use std::time::Duration;
+#[cfg(not(windows))]
 use url::Url;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -95,14 +96,18 @@ impl DesktopControls {
         let position = checked_duration(position).context("invalid desktop media position")?;
         let metadata = track.map(metadata_snapshot).unwrap_or_default();
         if self.last_metadata.as_ref() != Some(&metadata) {
-            self.controls
-                .set_metadata(MediaMetadata {
+            let mut publish = |cover_url| {
+                self.controls.set_metadata(MediaMetadata {
                     title: metadata.title.as_deref(),
                     artist: metadata.artist.as_deref(),
                     album: metadata.album.as_deref(),
-                    cover_url: metadata.cover_url.as_deref(),
+                    cover_url,
                     duration: metadata.duration,
                 })
+            };
+            // a cover the desktop can't open shouldn't cost the title and artist
+            publish(metadata.cover_url.as_deref())
+                .or_else(|_| publish(None))
                 .context("publish desktop media metadata")?;
             self.last_metadata = Some(metadata.clone());
         }
@@ -172,7 +177,25 @@ fn file_url(path: &Path) -> Option<String> {
     } else {
         std::env::current_dir().ok()?.join(path)
     };
+    #[cfg(windows)]
+    return Some(windows_file_url(path.to_str()?));
+    #[cfg(not(windows))]
     Url::from_file_path(path).ok().map(Into::into)
+}
+
+/// souvlaki on Windows cuts `file://` off and opens the rest as a plain path, so the path must
+/// stay the way Windows writes it: backslashes, no URL escapes, no `\\?\` prefix.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn windows_file_url(path: &str) -> String {
+    let path = path.replace('/', "\\");
+    let path = match path.strip_prefix(r"\\?\") {
+        Some(rest) => match rest.strip_prefix(r"UNC\") {
+            Some(share) => format!(r"\\{share}"),
+            None => rest.to_owned(),
+        },
+        None => path,
+    };
+    format!("file://{path}")
 }
 
 fn checked_duration(seconds: f64) -> Result<Duration> {
@@ -215,4 +238,22 @@ fn map_event(event: MediaControlEvent) -> Option<MediaCommand> {
         MediaControlEvent::Quit => MediaCommand::Quit,
         MediaControlEvent::OpenUri(_) => return None,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::windows_file_url;
+
+    #[test]
+    fn windows_cover_paths_stay_plain() {
+        assert_eq!(
+            windows_file_url(r"\\?\C:\Users\Jo Doe\AppData\cover art.jpg"),
+            r"file://C:\Users\Jo Doe\AppData\cover art.jpg"
+        );
+        assert_eq!(
+            windows_file_url(r"\\?\UNC\nas\music\a.png"),
+            r"file://\\nas\music\a.png"
+        );
+        assert_eq!(windows_file_url("C:/covers/a.png"), r"file://C:\covers\a.png");
+    }
 }

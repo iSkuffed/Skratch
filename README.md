@@ -37,7 +37,7 @@ The first launch has a welcome page that sets up the rest:
 
 - **Music folder:** where your music lives.
 - **mpv:** on Windows it is downloaded into Skratch's own folder. On Linux it runs your package manager (dnf, apt, pacman or zypper) through the desktop's password prompt, and shows the command if you'd rather run it yourself.
-- **Downloads (optional):** fetches `yt-dlp` and `ffmpeg` from their official releases, checks their checksums and keeps them in Skratch's folder. Nothing is installed system-wide.
+- **Downloads (optional):** fetches `yt-dlp` and `ffmpeg` (with `ffprobe`) from their official releases, checks their checksums and keeps them in Skratch's folder. Nothing is installed system-wide. Besides downloading, `ffmpeg` and `ffprobe` are what let Skratch play the picture of a video file and read `.mkv` and `.webm` files, so install them (or run this step) if you use those.
 
 Your library, cached artwork and settings live in `~/.local/share/skratch` (on Windows, `%APPDATA%\skratch\data`). Set `SKRATCH_DATA_DIR` to use a separate library.
 

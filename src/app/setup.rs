@@ -263,7 +263,7 @@ impl Skratch {
             }
             if steps.contains(&Step::Ffmpeg) {
                 ui.label(
-                    RichText::new("   ffmpeg, converts audio and adds tags and cover art. About 70 MB to download, 220 MB once unpacked.")
+                    RichText::new("   ffmpeg, converts audio, adds tags and cover art, and shows the picture of video files. About 70 MB to download, 220 MB once unpacked.")
                         .small(),
                 );
             }

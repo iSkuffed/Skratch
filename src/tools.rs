@@ -91,6 +91,18 @@ pub fn mpv_program() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("mpv"))
 }
 
+/// What to run for `ffmpeg` or `ffprobe`: the system's, else the copy Skratch fetched itself.
+pub fn ffmpeg_tool(name: &str) -> PathBuf {
+    if on_path(name).is_some() {
+        return PathBuf::from(name);
+    }
+    DATA_DIR
+        .get()
+        .map(|dir| managed_ffmpeg(dir).join("bin").join(format!("{name}{EXE}")))
+        .filter(|path| path.is_file())
+        .unwrap_or_else(|| PathBuf::from(name))
+}
+
 /// Keeps a console window from flashing up when a helper program starts (Windows).
 pub fn hide_window(command: &mut Command) {
     #[cfg(windows)]
@@ -290,7 +302,9 @@ fn install_mpv(_data_dir: &Path, log: &mut dyn FnMut(String)) -> Result<()> {
 
 fn asset_names() -> Result<(&'static str, &'static str)> {
     match std::env::consts::ARCH {
-        "x86_64" if cfg!(windows) => Ok(("yt-dlp.exe", "ffmpeg-master-latest-win64-gpl-shared.zip")),
+        "x86_64" if cfg!(windows) => {
+            Ok(("yt-dlp.exe", "ffmpeg-master-latest-win64-gpl-shared.zip"))
+        }
         "x86_64" => Ok((
             "yt-dlp_linux",
             "ffmpeg-master-latest-linux64-gpl-shared.tar.xz",

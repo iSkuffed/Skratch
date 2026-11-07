@@ -107,7 +107,11 @@ impl Player {
         #[cfg(windows)]
         let socket_path = std::path::PathBuf::from(format!(
             r"\\.\pipe\{}",
-            socket_dir.path().file_name().unwrap_or_default().to_string_lossy()
+            socket_dir
+                .path()
+                .file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
         ));
         let socket_arg = socket_path
             .to_str()
@@ -381,7 +385,7 @@ impl Drop for Player {
 /// a process that is killed runs no code, so `Drop` can't be what stops the music. The signal
 /// follows the thread that started mpv, which is the UI thread and lives as long as the app.
 #[cfg(target_os = "linux")]
-fn die_with_parent(command: &mut Command) {
+pub fn die_with_parent(command: &mut Command) {
     use std::os::unix::process::CommandExt;
     unsafe extern "C" {
         fn prctl(option: i32, ...) -> i32;
@@ -407,7 +411,7 @@ fn die_with_parent(command: &mut Command) {
 
 // Windows ties mpv to Skratch with a job object, after it has started (`bind_to_this_process`).
 #[cfg(not(target_os = "linux"))]
-fn die_with_parent(_command: &mut Command) {}
+pub fn die_with_parent(_command: &mut Command) {}
 
 /// mpv's JSON IPC on Windows: a named pipe, opened like a file.
 #[cfg(windows)]
@@ -431,7 +435,11 @@ mod winpipe {
 
     impl WinPipe {
         pub fn connect(path: &Path) -> io::Result<Self> {
-            OpenOptions::new().read(true).write(true).open(path).map(Self)
+            OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(path)
+                .map(Self)
         }
         pub fn try_clone(&self) -> io::Result<Self> {
             self.0.try_clone().map(Self)

@@ -119,8 +119,98 @@ fn normalise(values: &[f32]) -> Vec<f32> {
     values.iter().map(|v| (v / top).min(1.0)).collect()
 }
 
-/// Decodes the whole file, or `None` if it can't be decoded.
+/// Turns decoded samples into the envelopes of an `Analysis`.
+struct Meter {
+    window: Vec<f32>,
+    history: Vec<f32>,
+    decibels: Vec<f32>,
+    energy: Vec<f32>,
+    loudness: Vec<f32>,
+    low: f32,
+    sum: f32,
+    full: f32,
+    count: usize,
+}
+
+impl Meter {
+    fn new() -> Self {
+        Self {
+            window: (0..FFT)
+                .map(|i| 0.5 - 0.5 * (TAU * i as f32 / FFT as f32).cos())
+                .collect(),
+            history: Vec::new(),
+            decibels: Vec::new(),
+            energy: Vec::new(),
+            loudness: Vec::new(),
+            low: 0.0,
+            sum: 0.0,
+            full: 0.0,
+            count: 0,
+        }
+    }
+
+    /// Takes interleaved samples of `channels` at `rate` Hz.
+    fn feed(&mut self, rate: f32, channels: usize, samples: &[f32]) {
+        let alpha = 1.0 - (-TAU * BASS_HZ / rate).exp();
+        let step = (rate / RATE) as usize;
+        for frame in samples.chunks_exact(channels.max(1)) {
+            let mono = frame.iter().sum::<f32>() / channels as f32;
+            self.low += alpha * (mono - self.low);
+            self.sum += self.low * self.low;
+            self.full += mono * mono;
+            self.count += 1;
+            self.history.push(mono);
+            if self.count >= step {
+                let count = self.count as f32;
+                self.energy.push((self.sum / count).sqrt());
+                self.loudness.push((self.full / count).sqrt());
+                (self.sum, self.count, self.full) = (0.0, 0, 0.0);
+                if self.history.len() > 2 * FFT {
+                    self.history.drain(..self.history.len() - FFT);
+                }
+                let mut bands = [0.0; BANDS];
+                spectrum(&self.history, rate, &self.window, &mut bands);
+                self.decibels.extend(bands);
+            }
+        }
+    }
+
+    fn finish(self) -> Option<Analysis> {
+        if self.energy.is_empty() {
+            return None;
+        }
+        // the loud parts reach the top of the bars; 38 dB below them is the floor
+        let mut sorted = self.decibels.clone();
+        let at = sorted.len() * 97 / 100;
+        let top = *sorted.select_nth_unstable_by(at, f32::total_cmp).1;
+        let bands = self
+            .decibels
+            .iter()
+            .map(|db| (((db - top) / 38.0 + 1.0).clamp(0.0, 1.0) * 255.0) as u8)
+            .collect();
+        // square the bass for punch; the waveform gets a square root so quiet passages still show
+        Some(Analysis {
+            bands,
+            bass: normalise(&self.energy).into_iter().map(|e| e * e).collect(),
+            peaks: normalise(&self.loudness)
+                .into_iter()
+                .map(f32::sqrt)
+                .collect(),
+        })
+    }
+}
+
+/// Decodes the whole file, or `None` if it can't be decoded. Files the built-in decoder does
+/// not know (Matroska, WebM) are decoded by ffmpeg instead.
 pub fn analyse(path: &Path) -> Option<Analysis> {
+    analyse_with_symphonia(path).or_else(|| {
+        let mut meter = Meter::new();
+        crate::container::decode(path, 44_100, |samples| meter.feed(44_100.0, 1, samples))?;
+        meter.finish()
+    })
+}
+
+fn analyse_with_symphonia(path: &Path) -> Option<Analysis> {
     let mut hint = Hint::new();
     if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
         hint.with_extension(ext);
@@ -145,12 +235,7 @@ pub fn analyse(path: &Path) -> Option<Analysis> {
         .ok()?;
 
     let mut samples = Vec::new();
-    let window: Vec<f32> = (0..FFT)
-        .map(|i| 0.5 - 0.5 * (TAU * i as f32 / FFT as f32).cos())
-        .collect();
-    let (mut history, mut decibels) = (Vec::<f32>::new(), Vec::<f32>::new());
-    let (mut energy, mut loudness) = (Vec::new(), Vec::new());
-    let (mut low, mut sum, mut full, mut count) = (0.0f32, 0.0f32, 0.0f32, 0usize);
+    let mut meter = Meter::new();
     while let Ok(Some(packet)) = format.next_packet() {
         if packet.track_id != track_id {
             continue;
@@ -160,50 +245,14 @@ pub fn analyse(path: &Path) -> Option<Analysis> {
             Err(Error::IoError(_) | Error::DecodeError(_)) => continue,
             Err(_) => break,
         };
-        let (rate, channels) = (
+        buffer.copy_to_vec_interleaved(&mut samples);
+        meter.feed(
             buffer.spec().rate() as f32,
             buffer.spec().channels().count(),
+            &samples,
         );
-        let alpha = 1.0 - (-TAU * BASS_HZ / rate).exp();
-        let step = (rate / RATE) as usize;
-        buffer.copy_to_vec_interleaved(&mut samples);
-        for frame in samples.chunks_exact(channels.max(1)) {
-            let mono = frame.iter().sum::<f32>() / channels as f32;
-            low += alpha * (mono - low);
-            sum += low * low;
-            full += mono * mono;
-            count += 1;
-            history.push(mono);
-            if count >= step {
-                energy.push((sum / count as f32).sqrt());
-                loudness.push((full / count as f32).sqrt());
-                (sum, count, full) = (0.0, 0, 0.0);
-                if history.len() > 2 * FFT {
-                    history.drain(..history.len() - FFT);
-                }
-                let mut bands = [0.0; BANDS];
-                spectrum(&history, rate, &window, &mut bands);
-                decibels.extend(bands);
-            }
-        }
     }
-    if energy.is_empty() {
-        return None;
-    }
-    // the loud parts reach the top of the bars; 38 dB below them is the floor
-    let mut sorted = decibels.clone();
-    let at = sorted.len() * 97 / 100;
-    let top = *sorted.select_nth_unstable_by(at, f32::total_cmp).1;
-    let bands = decibels
-        .iter()
-        .map(|db| (((db - top) / 38.0 + 1.0).clamp(0.0, 1.0) * 255.0) as u8)
-        .collect();
-    // square the bass for punch; the waveform gets a square root so quiet passages still show
-    Some(Analysis {
-        bands,
-        bass: normalise(&energy).into_iter().map(|e| e * e).collect(),
-        peaks: normalise(&loudness).into_iter().map(f32::sqrt).collect(),
-    })
+    meter.finish()
 }
 
 /// Follows the bass of whatever is playing, smoothed so a beat snaps up and then falls away.

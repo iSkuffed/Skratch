@@ -281,6 +281,7 @@ impl Skratch {
                 .and_then(|path| self.art.texture(path));
             let label = style::seed_color(&format!("{}{}", track.artist, track.album));
             self.reveal = self.panel_reveal(ui.ctx());
+            let panel_now = self.state.now_panel;
             let (art_mix, old_art, _) = self.crossfade(ui.ctx());
             let progress = (self.state.position / self.duration.max(1.0)).clamp(0.0, 1.0) as f32;
             let area = ui.available_rect_before_wrap();
@@ -290,94 +291,107 @@ impl Skratch {
             let scale = r / 52.0;
             let centre = pos2(area.left() + r * 1.2 + 30.0, area.center().y);
 
-            // the cover as a poster on the right, fading out towards the record
-            let side = area.height() * 1.1;
-            let poster = egui::Rect::from_min_size(
-                pos2(area.right() - side * 0.9, area.top() - side * 0.05),
-                vec2(side, side),
-            );
-            for (texture, opacity) in [(art, art_mix), (old_art, 1.0 - art_mix)] {
-                let Some(texture) = texture.filter(|_| opacity > 0.0) else {
-                    continue;
-                };
-                let mut mesh = egui::Mesh::with_texture(texture);
-                // three columns: transparent on the left, full tint from 60% across
-                for (u, alpha) in [(0.0, 0.0), (0.6, 32.0), (1.0, 32.0)] {
-                    let x = egui::lerp(poster.x_range(), u);
-                    for v in [0.0, 1.0] {
-                        mesh.vertices.push(egui::epaint::Vertex {
-                            pos: pos2(x, egui::lerp(poster.y_range(), v)),
-                            uv: pos2(u, v),
-                            color: egui::Color32::from_white_alpha((alpha * opacity) as u8),
-                        });
+            // the Video tab gives the whole page to the picture: no record, no cover
+            let wide = panel_now == NowPanel::Video && self.videos.has_video(&track.path);
+            if !wide {
+                // the cover as a poster on the right, fading out towards the record
+                let side = area.height() * 1.1;
+                let poster = egui::Rect::from_min_size(
+                    pos2(area.right() - side * 0.9, area.top() - side * 0.05),
+                    vec2(side, side),
+                );
+                for (texture, opacity) in [(art, art_mix), (old_art, 1.0 - art_mix)] {
+                    let Some(texture) = texture.filter(|_| opacity > 0.0) else {
+                        continue;
+                    };
+                    let mut mesh = egui::Mesh::with_texture(texture);
+                    // three columns: transparent on the left, full tint from 60% across
+                    for (u, alpha) in [(0.0, 0.0), (0.6, 32.0), (1.0, 32.0)] {
+                        let x = egui::lerp(poster.x_range(), u);
+                        for v in [0.0, 1.0] {
+                            mesh.vertices.push(egui::epaint::Vertex {
+                                pos: pos2(x, egui::lerp(poster.y_range(), v)),
+                                uv: pos2(u, v),
+                                color: egui::Color32::from_white_alpha((alpha * opacity) as u8),
+                            });
+                        }
                     }
+                    for i in [0, 2] {
+                        mesh.add_triangle(i, i + 1, i + 2);
+                        mesh.add_triangle(i + 1, i + 2, i + 3);
+                    }
+                    ui.painter()
+                        .with_clip_rect(area)
+                        .add(egui::Shape::mesh(mesh));
                 }
-                for i in [0, 2] {
-                    mesh.add_triangle(i, i + 1, i + 2);
-                    mesh.add_triangle(i + 1, i + 2, i + 3);
-                }
-                ui.painter()
-                    .with_clip_rect(area)
-                    .add(egui::Shape::mesh(mesh));
-            }
 
-            // the ring style circles the record itself, under everything else drawn on it
-            if self.ring_on_record() {
-                self.viz_ring_at(ui, centre, r);
-            }
-            // a faint halo in the track's colour that swells with the bass
-            let beat = self.beat;
-            for (grow, alpha, reach) in [(1.4, 0.04, 0.22), (1.25, 0.05, 0.13), (1.1, 0.07, 0.06)] {
-                ui.painter().circle_filled(
+                // the ring style circles the record itself, under everything else drawn on it
+                if self.ring_on_record() {
+                    self.viz_ring_at(ui, centre, r);
+                }
+                // a faint halo in the track's colour that swells with the bass
+                let beat = self.beat;
+                for (grow, alpha, reach) in
+                    [(1.4, 0.04, 0.22), (1.25, 0.05, 0.13), (1.1, 0.07, 0.06)]
+                {
+                    ui.painter().circle_filled(
+                        centre,
+                        r * (grow + reach * beat),
+                        self.accent.gamma_multiply(alpha + 0.04 * beat),
+                    );
+                }
+                let hit = egui::Rect::from_center_size(centre, vec2(2.0 * r, 2.0 * r));
+                let response = ui
+                    .interact(hit, ui.id().with("record"), Sense::click())
+                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                    .on_hover_text("Click to play or pause");
+                if response.clicked() {
+                    self.action = Some(Action::Pause);
+                }
+                if self.state.look.depth {
+                    style::shadow_disc(ui.painter(), centre, r);
+                }
+                style::record_fading(
+                    ui.painter(),
                     centre,
-                    r * (grow + reach * beat),
-                    self.accent.gamma_multiply(alpha + 0.04 * beat),
+                    r,
+                    art,
+                    old_art.map(|id| (id, 1.0 - art_mix)),
+                    label,
+                    self.spin,
                 );
-            }
-            let hit = egui::Rect::from_center_size(centre, vec2(2.0 * r, 2.0 * r));
-            let response = ui
-                .interact(hit, ui.id().with("record"), Sense::click())
-                .on_hover_cursor(egui::CursorIcon::PointingHand)
-                .on_hover_text("Click to play or pause");
-            if response.clicked() {
-                self.action = Some(Action::Pause);
-            }
-            if self.state.look.depth {
-                style::shadow_disc(ui.painter(), centre, r);
-            }
-            style::record_fading(
-                ui.painter(),
-                centre,
-                r,
-                art,
-                old_art.map(|id| (id, 1.0 - art_mix)),
-                label,
-                self.spin,
-            );
-            style::tonearm(
-                ui.painter(),
-                centre + vec2(92.0, -54.0) * scale,
-                self.arm,
-                progress,
-                self.accent,
-                scale,
-            );
+                style::tonearm(
+                    ui.painter(),
+                    centre + vec2(92.0, -54.0) * scale,
+                    self.arm,
+                    progress,
+                    self.accent,
+                    scale,
+                );
 
-            // suggested fixes, above the record; hidden when the window is too short for them
-            let card_height = (centre.y - r * 1.05 - 18.0 - area.top()).min(190.0);
-            if card_height >= 128.0 {
-                let card = Rect::from_min_size(
-                    pos2(area.left() + 16.0, area.top() + 10.0),
-                    vec2(240.0, card_height),
-                );
-                self.suggest_card(ui, &track, card);
+                // suggested fixes, above the record; hidden when the window is too short for them
+                let card_height = (centre.y - r * 1.05 - 18.0 - area.top()).min(190.0);
+                if card_height >= 128.0 {
+                    let card = Rect::from_min_size(
+                        pos2(area.left() + 16.0, area.top() + 10.0),
+                        vec2(240.0, card_height),
+                    );
+                    self.suggest_card(ui, &track, card);
+                }
             }
 
             let left = centre.x + r * 1.9 + 30.0;
-            let panel = egui::Rect::from_min_max(
-                pos2(left, area.top() + 14.0),
-                pos2(area.right() - 24.0, area.bottom() - 14.0),
-            );
+            let panel = if wide {
+                egui::Rect::from_min_max(
+                    pos2(area.left() + 12.0, area.top() + 10.0),
+                    pos2(area.right() - 12.0, area.bottom() - 10.0),
+                )
+            } else {
+                egui::Rect::from_min_max(
+                    pos2(left, area.top() + 14.0),
+                    pos2(area.right() - 24.0, area.bottom() - 14.0),
+                )
+            };
             ui.scope_builder(egui::UiBuilder::new().max_rect(panel), |ui| {
                 ui.set_width(panel.width());
                 self.panel_ui(ui, &track, area);
@@ -417,6 +431,7 @@ impl Skratch {
         match panel {
             NowPanel::Details => self.details(ui, track),
             NowPanel::Lyrics | NowPanel::Visualizer => self.stage(ui, track, area),
+            NowPanel::Video => self.video_panel(ui, track, area),
             NowPanel::UpNext | NowPanel::Library => {
                 // the visualizer keeps running behind the list, under a wash that is darkest
                 // at the top and clears towards the end of the list
@@ -437,7 +452,8 @@ impl Skratch {
             }
         }
         // Details has nothing to set, and the lyrics editor has no use for the drawer
-        let gear = panel != NowPanel::Details && self.lyrics.editing.is_none();
+        let gear =
+            !matches!(panel, NowPanel::Details | NowPanel::Video) && self.lyrics.editing.is_none();
         self.settings_drawer(ui, track, gear_row, gear, edge);
     }
 
@@ -462,7 +478,12 @@ impl Skratch {
         }
         let (mut tabs, mut hit) = (Rect::NOTHING, Rect::NOTHING);
         let (mut clicked, mut chosen, mut sliding) = (false, None, false);
+        let has_video = self.videos.has_video(&track.path);
         for choice in NowPanel::ALL {
+            // the Video tab is only there for a track that has a picture
+            if choice == NowPanel::Video && !has_video {
+                continue;
+            }
             let active = choice == panel;
             let mut label = choice.title().to_uppercase();
             if choice.has_flyout() {
@@ -774,7 +795,7 @@ impl Skratch {
             && match self.state.now_panel {
                 NowPanel::Lyrics | NowPanel::Visualizer => true,
                 NowPanel::UpNext | NowPanel::Library => cfg.behind_lists,
-                NowPanel::Details => false,
+                NowPanel::Details | NowPanel::Video => false,
             }
     }
 

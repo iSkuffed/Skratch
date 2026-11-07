@@ -676,39 +676,46 @@ impl Library {
         fs::set_permissions(temporary.path(), source_metadata.permissions())
             .context("preserve media file permissions")?;
 
-        let mut tagged_file = lofty::read_from_path(temporary.path())
-            .context("this audio format cannot be edited by Lofty")?;
-        let tag_type = avoid_id3v1(&mut tagged_file);
-        ensure!(
-            tagged_file.supports_tag_type(tag_type),
-            "this audio format does not support tag editing"
-        );
-        if tagged_file.primary_tag().is_none() {
-            tagged_file.insert_tag(Tag::new(tag_type));
+        if lofty::read_from_path(temporary.path()).is_err()
+            && crate::video::may_have_video(&track.path)
+        {
+            // Matroska and WebM: ffmpeg rewrites the tags into the temporary copy
+            crate::container::write_tags(&track.path, temporary.path(), edit)?;
+        } else {
+            let mut tagged_file = lofty::read_from_path(temporary.path())
+                .context("this audio format cannot be edited by Lofty")?;
+            let tag_type = avoid_id3v1(&mut tagged_file);
+            ensure!(
+                tagged_file.supports_tag_type(tag_type),
+                "this audio format does not support tag editing"
+            );
+            if tagged_file.primary_tag().is_none() {
+                tagged_file.insert_tag(Tag::new(tag_type));
+            }
+            let tag = tagged_file
+                .primary_tag_mut()
+                .context("audio format has no writable primary tag")?;
+            set_tag_text(tag, ItemKey::TrackTitle, &edit.title, "title")?;
+            set_tag_text(tag, ItemKey::TrackArtist, &edit.artist, "artist")?;
+            set_tag_text(tag, ItemKey::AlbumTitle, &edit.album, "album")?;
+            set_tag_text(
+                tag,
+                ItemKey::AlbumArtist,
+                &edit.album_artist,
+                "album artist",
+            )?;
+            set_tag_text(tag, ItemKey::Genre, &edit.genre, "genre")?;
+            set_tag_year(tag, edit.year)?;
+            set_tag_number(tag, ItemKey::TrackNumber, edit.track_number, "track number")?;
+            set_tag_number(tag, ItemKey::DiscNumber, edit.disc_number, "disc number")?;
+            tagged_file
+                .save_to_path(temporary.path(), WriteOptions::default())
+                .context("write edited tags to temporary media file")?;
+            temporary
+                .as_file()
+                .sync_all()
+                .context("sync edited media file")?;
         }
-        let tag = tagged_file
-            .primary_tag_mut()
-            .context("audio format has no writable primary tag")?;
-        set_tag_text(tag, ItemKey::TrackTitle, &edit.title, "title")?;
-        set_tag_text(tag, ItemKey::TrackArtist, &edit.artist, "artist")?;
-        set_tag_text(tag, ItemKey::AlbumTitle, &edit.album, "album")?;
-        set_tag_text(
-            tag,
-            ItemKey::AlbumArtist,
-            &edit.album_artist,
-            "album artist",
-        )?;
-        set_tag_text(tag, ItemKey::Genre, &edit.genre, "genre")?;
-        set_tag_year(tag, edit.year)?;
-        set_tag_number(tag, ItemKey::TrackNumber, edit.track_number, "track number")?;
-        set_tag_number(tag, ItemKey::DiscNumber, edit.disc_number, "disc number")?;
-        tagged_file
-            .save_to_path(temporary.path(), WriteOptions::default())
-            .context("write edited tags to temporary media file")?;
-        temporary
-            .as_file()
-            .sync_all()
-            .context("sync edited media file")?;
 
         let final_path = if renamed { &destination } else { &track.path };
         let final_path_text = path_text(final_path, "media file path")?;
@@ -869,40 +876,44 @@ fn embed_cover(path: &Path, image: Option<&[u8]>) -> Result<()> {
     fs::set_permissions(temporary.path(), metadata.permissions())
         .context("preserve media file permissions")?;
 
-    let mut tagged_file = lofty::read_from_path(temporary.path())
-        .context("this audio format cannot be edited by Lofty")?;
-    let tag_type = avoid_id3v1(&mut tagged_file);
-    ensure!(
-        tagged_file.supports_tag_type(tag_type),
-        "this audio format does not support tag editing"
-    );
-    if tagged_file.primary_tag().is_none() {
-        tagged_file.insert_tag(Tag::new(tag_type));
-    }
-    let tag = tagged_file
-        .primary_tag_mut()
-        .context("audio format has no writable primary tag")?;
-    tag.remove_picture_type(PictureType::CoverFront);
-    if image.is_none() {
-        // MP4 files do not keep a picture's kind, so a cover read back is not a "front cover";
-        // taking a cover out means taking the pictures out
-        while !tag.pictures().is_empty() {
-            tag.remove_picture(0);
+    if lofty::read_from_path(temporary.path()).is_err() && crate::video::may_have_video(path) {
+        crate::container::write_cover(path, temporary.path(), image)?;
+    } else {
+        let mut tagged_file = lofty::read_from_path(temporary.path())
+            .context("this audio format cannot be edited by Lofty")?;
+        let tag_type = avoid_id3v1(&mut tagged_file);
+        ensure!(
+            tagged_file.supports_tag_type(tag_type),
+            "this audio format does not support tag editing"
+        );
+        if tagged_file.primary_tag().is_none() {
+            tagged_file.insert_tag(Tag::new(tag_type));
         }
+        let tag = tagged_file
+            .primary_tag_mut()
+            .context("audio format has no writable primary tag")?;
+        tag.remove_picture_type(PictureType::CoverFront);
+        if image.is_none() {
+            // MP4 files do not keep a picture's kind, so a cover read back is not a "front cover";
+            // taking a cover out means taking the pictures out
+            while !tag.pictures().is_empty() {
+                tag.remove_picture(0);
+            }
+        }
+        if let Some(image) = image {
+            let mut picture =
+                Picture::from_reader(&mut &image[..]).context("unsupported cover image")?;
+            picture.set_pic_type(PictureType::CoverFront);
+            tag.push_picture(picture);
+        }
+        tagged_file
+            .save_to_path(temporary.path(), WriteOptions::default())
+            .context("write cover to temporary media file")?;
+        temporary
+            .as_file()
+            .sync_all()
+            .context("sync edited media file")?;
     }
-    if let Some(image) = image {
-        let mut picture =
-            Picture::from_reader(&mut &image[..]).context("unsupported cover image")?;
-        picture.set_pic_type(PictureType::CoverFront);
-        tag.push_picture(picture);
-    }
-    tagged_file
-        .save_to_path(temporary.path(), WriteOptions::default())
-        .context("write cover to temporary media file")?;
-    temporary
-        .as_file()
-        .sync_all()
-        .context("sync edited media file")?;
     fs::rename(temporary.path(), path).context("atomically replace media file with edited copy")?;
     temporary.keep().ok();
     Ok(())
@@ -952,7 +963,26 @@ fn track_by_id(connection: &Connection, id: i64) -> Result<Track> {
 }
 
 fn parse_audio(path: &Path) -> Result<ParsedAudio> {
-    let tagged_file = lofty::read_from_path(path).context("read audio metadata")?;
+    let tagged_file = match lofty::read_from_path(path) {
+        Ok(file) => file,
+        // lofty does not know Matroska or WebM; ffprobe reads those
+        Err(_) if crate::video::may_have_video(path) => {
+            let tags = crate::container::read(path)?;
+            return Ok(ParsedAudio {
+                title: tags.title,
+                artist: tags.artist,
+                album: tags.album,
+                album_artist: tags.album_artist,
+                genre: tags.genre,
+                year: tags.year,
+                track_number: tags.track_number,
+                disc_number: tags.disc_number,
+                duration: tags.duration,
+                embedded_art: tags.cover,
+            });
+        }
+        Err(error) => return Err(error).context("read audio metadata"),
+    };
     let tag = tagged_file
         .primary_tag()
         .or_else(|| tagged_file.first_tag());
@@ -1223,6 +1253,10 @@ fn is_audio_file(path: &Path) -> bool {
                     | "opus"
                     | "m4a"
                     | "mp4"
+                    | "m4v"
+                    | "mov"
+                    | "mkv"
+                    | "webm"
                     | "aac"
                     | "aiff"
                     | "aif"

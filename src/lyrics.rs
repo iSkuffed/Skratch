@@ -744,8 +744,12 @@ pub fn embed(track: &Track, dir: &Path) -> Result<Embedded> {
         return Ok(Embedded::AlreadyThere);
     }
     let text = lyrics.to_text();
-    let mut file =
-        lofty::read_from_path(&track.path).context("this audio format cannot be read")?;
+    let mut file = match lofty::read_from_path(&track.path) {
+        Ok(file) => file,
+        // Matroska and WebM have no lyrics tag to write; Skratch keeps them on its own
+        Err(_) if crate::video::may_have_video(&track.path) => return Ok(Embedded::NoLyrics),
+        Err(error) => return Err(error).context("this audio format cannot be read"),
+    };
     let held = file
         .primary_tag()
         .or_else(|| file.first_tag())

@@ -477,7 +477,9 @@ mod tests {
             full: String::new(),
         };
         let list = vec![
-            candidate("3 Dope Brothas - Drip Too Hard (Originally Performed by Lil Baby) [Instrumental]"),
+            candidate(
+                "3 Dope Brothas - Drip Too Hard (Originally Performed by Lil Baby) [Instrumental]",
+            ),
             candidate("Lil Baby - Drip Too Hard - Single (2018)"),
         ];
         let found = cover_for(list, "Lil Baby", "Drip Too Hard").unwrap();

@@ -27,6 +27,39 @@ pub enum DownloadFormat {
     #[default]
     Best,
     Mp3,
+    /// The picture too: best video and audio merged into one MP4.
+    Video,
+}
+
+/// How sharp a video download may be.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum VideoQuality {
+    P720,
+    #[default]
+    P1080,
+    Best,
+}
+
+impl VideoQuality {
+    pub const ALL: [Self; 3] = [Self::P720, Self::P1080, Self::Best];
+
+    pub fn title(self) -> &'static str {
+        match self {
+            Self::P720 => "720p",
+            Self::P1080 => "1080p",
+            Self::Best => "Best available",
+        }
+    }
+
+    /// yt-dlp's format sort: closest to the height without going over, then H.264 + AAC, which
+    /// every machine decodes cheaply.
+    fn sort(self) -> &'static str {
+        match self {
+            Self::P720 => "res:720,vcodec:h264,acodec:m4a",
+            Self::P1080 => "res:1080,vcodec:h264,acodec:m4a",
+            Self::Best => "res,vcodec:h264,acodec:m4a",
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -34,6 +67,8 @@ pub struct DownloadRequest {
     pub url: String,
     pub destination: PathBuf,
     pub format: DownloadFormat,
+    /// Only used for `DownloadFormat::Video`.
+    pub quality: VideoQuality,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -420,15 +455,33 @@ fn command_args(request: &DownloadRequest, url: &Url, stage: &Path) -> Vec<OsStr
         "--newline".into(),
         "--no-colors".into(),
         "--progress".into(),
-        "--format".into(),
-        "bestaudio/best".into(),
-        "--extract-audio".into(),
-        "--audio-format".into(),
-        match request.format {
-            DownloadFormat::Best => "best".into(),
-            DownloadFormat::Mp3 => "mp3".into(),
-        },
     ];
+    if request.format == DownloadFormat::Video {
+        args.extend([
+            "--format".into(),
+            "bv*+ba/b".into(),
+            "--format-sort".into(),
+            request.quality.sort().into(),
+            "--merge-output-format".into(),
+            "mp4".into(),
+            // a site that offers one finished WebM stream is not merged, so make it MP4 too
+            "--remux-video".into(),
+            "mp4".into(),
+        ]);
+    } else {
+        args.extend([
+            "--format".into(),
+            "bestaudio/best".into(),
+            "--extract-audio".into(),
+            "--audio-format".into(),
+            if request.format == DownloadFormat::Mp3 {
+                "mp3"
+            } else {
+                "best"
+            }
+            .into(),
+        ]);
+    }
     if request.format == DownloadFormat::Mp3 {
         args.extend(["--audio-quality".into(), "0".into()]);
     }
@@ -582,6 +635,10 @@ fn playable_audio_path(path: &Path) -> bool {
                     | "opus"
                     | "m4a"
                     | "mp4"
+                    | "m4v"
+                    | "mov"
+                    | "mkv"
+                    | "webm"
                     | "aac"
                     | "aiff"
                     | "aif"
@@ -677,6 +734,7 @@ printf '__SKRATCH_FINISHED__"%s"\n' "$stage/fake.mp3"
             url: url.to_owned(),
             destination: destination.to_owned(),
             format: DownloadFormat::Mp3,
+            quality: Default::default(),
         }
     }
 
@@ -735,6 +793,26 @@ printf '__SKRATCH_FINISHED__"%s"\n' "$stage/fake.mp3"
             thread::sleep(Duration::from_millis(10));
         }
         assert!(!process_running(pid), "fake ffmpeg child is still running");
+    }
+
+    #[test]
+    fn video_downloads_merge_into_an_mp4_at_the_chosen_height() {
+        let mut video = request(Path::new("/tmp"), "https://example.test/watch?v=one");
+        video.format = DownloadFormat::Video;
+        video.quality = VideoQuality::P720;
+        let url = Url::parse(&video.url).unwrap();
+        let args: Vec<String> = command_args(&video, &url, Path::new("/tmp/stage"))
+            .iter()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect();
+        let after = |flag: &str| {
+            let at = args.iter().position(|arg| arg == flag).unwrap();
+            args[at + 1].clone()
+        };
+        assert_eq!(after("--merge-output-format"), "mp4");
+        assert_eq!(after("--remux-video"), "mp4");
+        assert!(after("--format-sort").starts_with("res:720"));
+        assert!(!args.iter().any(|arg| arg == "--extract-audio"));
     }
 
     #[test]

@@ -1,4 +1,5 @@
 pub mod analysis;
+pub mod container;
 pub mod download;
 pub mod genius;
 pub mod health;
@@ -14,3 +15,4 @@ pub mod rhyme;
 pub mod suggest;
 pub mod tagparse;
 pub mod tools;
+pub mod video;

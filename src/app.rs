@@ -33,6 +33,7 @@ mod setup;
 mod shell;
 mod suggest;
 mod tidyrow;
+mod video;
 mod visualizer;
 
 pub use shell::Shell;
@@ -289,6 +290,8 @@ pub struct Skratch {
     art_changed_at: f64,
     reactive: Reactive,
     viz: visualizer::Viz,
+    video: video::VideoView,
+    videos: skratch::video::Catalog,
     lyrics: lyrics::Lookup,
     /// The lyric line that was being sung when the logo last checked it, and when it started
     /// scratching (egui time) after a line that says "scratch".
@@ -432,6 +435,8 @@ impl Skratch {
             art_changed_at: -10.0,
             reactive: Reactive::default(),
             viz: Default::default(),
+            video: Default::default(),
+            videos: skratch::video::Catalog::new(wake.clone()),
             lyrics: lyrics::Lookup::default(),
             photos,
             scratch_line: None,
@@ -2224,6 +2229,9 @@ impl Skratch {
         if track.rating > 0 {
             detail.push_str(&format!("  ·  {}", listen::stars(track.rating)));
         }
+        if self.videos.has_video(&track.path) {
+            detail.push_str("  ·  video");
+        }
         if track.plays > 0 {
             detail.push_str(&format!(
                 "  ·  {} play{}",
@@ -2525,7 +2533,7 @@ impl Skratch {
         ui.add_space(10.0);
         ui.heading("Downloads");
         ui.label(
-            RichText::new("Saves the audio of a link into your music folder, using yt-dlp.")
+            RichText::new("Saves the audio, or the whole video, of a link into your music folder, using yt-dlp.")
                 .color(style::CREAM_DIM),
         );
         ui.add_space(14.0);
@@ -2614,6 +2622,7 @@ impl Skratch {
                             .selected_text(match self.state.download_format {
                                 DownloadFormat::Best => "Original audio",
                                 DownloadFormat::Mp3 => "MP3",
+                                DownloadFormat::Video => "Video (MP4)",
                             })
                             .show_ui(ui, |ui| {
                                 ui.selectable_value(
@@ -2626,12 +2635,36 @@ impl Skratch {
                                     DownloadFormat::Mp3,
                                     "MP3",
                                 );
+                                ui.selectable_value(
+                                    &mut self.state.download_format,
+                                    DownloadFormat::Video,
+                                    "Video (MP4)",
+                                );
                             });
                         ui.end_row();
+                        if self.state.download_format == DownloadFormat::Video {
+                            ui.label("Video quality");
+                            egui::ComboBox::from_id_salt("download-quality")
+                                .selected_text(self.state.download_quality.title())
+                                .show_ui(ui, |ui| {
+                                    for quality in skratch::download::VideoQuality::ALL {
+                                        ui.selectable_value(
+                                            &mut self.state.download_quality,
+                                            quality,
+                                            quality.title(),
+                                        );
+                                    }
+                                });
+                            ui.end_row();
+                        }
                     });
                 ui.add_space(4.0);
                 ui.label(
-                    RichText::new("Original audio keeps the source's codec. Tags and the cover are included when the site has them.")
+                    RichText::new(if self.state.download_format == DownloadFormat::Video {
+                        "Video saves the picture and sound as one MP4, which plays on the Video tab of Now playing. Tags and the cover are included when the site has them."
+                    } else {
+                        "Original audio keeps the source's codec. Tags and the cover are included when the site has them."
+                    })
                         .size(12.5)
                         .color(style::CREAM_DIM),
                 );
@@ -2643,13 +2676,14 @@ impl Skratch {
                         && self.state.download_source.is_some()
                         && !self.download_url.trim().is_empty();
                     if ui
-                        .add_enabled(can, egui::Button::new("Download audio"))
+                        .add_enabled(can, egui::Button::new(if self.state.download_format == DownloadFormat::Video { "Download video" } else { "Download audio" }))
                         .clicked()
                     {
                         let request = DownloadRequest {
                             url: self.download_url.trim().to_owned(),
                             destination: self.state.download_source.clone().unwrap(),
                             format: self.state.download_format,
+                            quality: self.state.download_quality,
                         };
                         self.download_log.clear();
                         match self.downloader.start(request) {
@@ -3020,6 +3054,7 @@ impl eframe::App for Skratch {
         self.poll(ctx);
         self.poll_setup();
         self.poll_pick();
+        self.video_housekeeping(ctx);
         if self.dialog_picks && self.fetch.is_none() && !self.fill_open && self.pick_rx.is_none() {
             self.dialog_picks = false;
             if !self.select_mode {
@@ -3067,6 +3102,10 @@ impl eframe::App for Skratch {
         egui::CentralPanel::default().frame(root).show(ctx, |ui| {
             if self.viz.full {
                 self.viz_screen(ui);
+                return;
+            }
+            if self.video.full {
+                self.video_screen(ui);
                 return;
             }
             let outline = ui.max_rect();

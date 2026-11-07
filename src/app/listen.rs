@@ -753,7 +753,9 @@ impl Skratch {
         let albumless = |this: &Self, which: &[i64]| -> Vec<i64> {
             this.tracks
                 .iter()
-                .filter(|t| which.contains(&t.id) && health::problems(t).contains(&Problem::NoAlbum))
+                .filter(|t| {
+                    which.contains(&t.id) && health::problems(t).contains(&Problem::NoAlbum)
+                })
                 .map(|t| t.id)
                 .collect()
         };
@@ -824,14 +826,11 @@ impl Skratch {
 
     /// Ticks or unticks one listed song; Shift extends from the last one touched.
     fn pick(&mut self, id: i64, on: bool, range: bool) {
-        let span = range
-            .then_some(self.anchor)
-            .flatten()
-            .and_then(|anchor| {
-                let from = self.visible.iter().position(|v| *v == anchor)?;
-                let to = self.visible.iter().position(|v| *v == id)?;
-                Some(self.visible[from.min(to)..=from.max(to)].to_vec())
-            });
+        let span = range.then_some(self.anchor).flatten().and_then(|anchor| {
+            let from = self.visible.iter().position(|v| *v == anchor)?;
+            let to = self.visible.iter().position(|v| *v == id)?;
+            Some(self.visible[from.min(to)..=from.max(to)].to_vec())
+        });
         match span {
             Some(ids) if on => self.selected.extend(ids),
             _ if on => {

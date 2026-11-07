@@ -96,6 +96,7 @@ fn real_yt_dlp_downloads_local_audio_and_library_indexes_it() {
                 url: format!("http://{address}/fixture.m4a"),
                 destination: music.clone(),
                 format,
+                quality: Default::default(),
             })
             .unwrap();
         let deadline = Instant::now() + Duration::from_secs(30);
