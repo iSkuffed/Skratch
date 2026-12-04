@@ -265,6 +265,9 @@ fn same_page(a: NowPanel, b: NowPanel) -> bool {
     (is_list(a) && is_list(b)) || (a.is_stage() && b.is_stage())
 }
 
+/// Seconds "No lyrics for this track" stays up; its last second is a fade.
+const NO_LYRICS_FOR: f64 = 4.0;
+
 impl Skratch {
     pub(super) fn playing_ui(&mut self, ui: &mut egui::Ui) {
         egui::CentralPanel::default().show_inside(ui, |ui| {
@@ -1593,8 +1596,19 @@ impl Skratch {
                 self.lyrics.scrolled = current;
             }
             Status::Missing => {
-                ui.add_space(8.0);
-                ui.label(dim("No lyrics for this track".into()));
+                // said for a few seconds, then out of the way; the drawer has ways to find some
+                let id = egui::Id::new(("no-lyrics", &track.path));
+                let now = ui.input(|i| i.time);
+                let since = ui.ctx().data_mut(|d| *d.get_temp_mut_or(id, now));
+                let left = (NO_LYRICS_FOR - (now - since)).clamp(0.0, 1.0) as f32;
+                if left > 0.0 {
+                    ui.add_space(8.0);
+                    ui.scope(|ui| {
+                        ui.set_opacity(left);
+                        ui.label(dim("No lyrics for this track".into()));
+                    });
+                    ui.ctx().request_repaint();
+                }
             }
         }
         if let Some(origin) = origin {

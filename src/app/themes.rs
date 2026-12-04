@@ -450,11 +450,9 @@ impl Skratch {
     /// sharp rings under the glass, and the halo goes back on top softened.
     pub(super) fn frost(&self, ui: &egui::Ui, card: Rect, radius: u8) {
         let soft = style::theme().glass.frost;
-        let Some((centre, discs)) = self.halo_last.as_ref().filter(|_| soft > 0.0) else {
-            return;
-        };
-        let reach = discs.iter().map(|(r, _)| *r).fold(0.0, f32::max) + soft;
-        if card.distance_to_pos(*centre) > reach {
+        // always frosted, halo or not: switching it on only when the swelling halo came near
+        // made the whole panel flash with the bass
+        if soft <= 0.0 {
             return;
         }
         let b = &self.backdrop;
@@ -486,8 +484,10 @@ impl Skratch {
                 .rect_filled(card, round, Color32::from_black_alpha(dim));
         }
         let painter = ui.painter().with_clip_rect(card);
-        for &(r, colour) in discs {
-            painter.add(style::soft_disc(*centre, r, soft, colour));
+        if let Some((centre, discs)) = &self.halo_last {
+            for &(r, colour) in discs {
+                painter.add(style::soft_disc(*centre, r, soft, colour));
+            }
         }
     }
 }
