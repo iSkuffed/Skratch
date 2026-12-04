@@ -380,6 +380,9 @@ pub struct SavedState {
     pub loudness: skratch::player::Loudness,
     /// Gapless playback is on unless this is set (stored inverted so an old save gets it).
     pub gapless_off: bool,
+    /// Skratch asks GitHub for a newer version on start unless this is set (stored inverted so
+    /// an old save gets the check).
+    pub update_check_off: bool,
     /// Seconds each song fades out and the next fades in; 0 for none.
     pub fade_secs: u8,
     /// Which tracks the library lists show.

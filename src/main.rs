@@ -45,6 +45,7 @@ fn share_allocator_pools() {}
 
 fn main() -> anyhow::Result<()> {
     share_allocator_pools();
+    skratch::update::tidy();
     let data_dir = if let Some(path) = std::env::var_os("SKRATCH_DATA_DIR") {
         PathBuf::from(path)
     } else {
@@ -69,10 +70,13 @@ fn main() -> anyhow::Result<()> {
         vsync: true,
         ..Default::default()
     };
-    eframe::run_native(
+    let result = eframe::run_native(
         "Skratch",
         options,
         Box::new(move |cc| Ok(Box::new(app::Shell::new(cc, data_dir)))),
     )
-    .map_err(|e| anyhow::anyhow!("{e}"))
+    .map_err(|e| anyhow::anyhow!("{e}"));
+    // an update installed while it ran takes over now that everything is saved
+    skratch::update::relaunch_if_asked();
+    result
 }

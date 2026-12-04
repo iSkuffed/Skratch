@@ -1,6 +1,6 @@
 [package]
 name = "skratch"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 license = "GPL-3.0-or-later"
 description = "A small, local-first Linux music library and player"
@@ -30,6 +30,7 @@ ureq = "3"
 url = "2"
 walkdir = "2"
 xz2 = { version = "0.1", features = ["static"] }
+minisign-verify = "0.3.0"
 
 [profile.release]
 lto = "thin"

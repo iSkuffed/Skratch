@@ -317,7 +317,7 @@ fn asset_names() -> Result<(&'static str, &'static str)> {
     }
 }
 
-fn agent() -> ureq::Agent {
+pub(crate) fn agent() -> ureq::Agent {
     ureq::Agent::config_builder()
         .user_agent(concat!(
             "Skratch/",
@@ -335,7 +335,7 @@ fn hex(bytes: &[u8]) -> String {
 }
 
 /// Looks `name` up in a `sha256sum`-style listing ("<hash>  <name>").
-fn expected_hash(sums: &str, name: &str) -> Option<String> {
+pub(crate) fn expected_hash(sums: &str, name: &str) -> Option<String> {
     sums.lines().find_map(|line| {
         let (hash, file) = line.split_once(char::is_whitespace)?;
         (file.trim().trim_start_matches('*') == name).then(|| hash.to_ascii_lowercase())
@@ -354,7 +354,12 @@ fn fetch_sums(base: &str, file: &str, name: &str) -> Result<String> {
 }
 
 /// Streams `url` into `dest`, returning the SHA-256 of what was written.
-fn download(url: &str, dest: &Path, label: &str, log: &mut dyn FnMut(String)) -> Result<String> {
+pub(crate) fn download(
+    url: &str,
+    dest: &Path,
+    label: &str,
+    log: &mut dyn FnMut(String),
+) -> Result<String> {
     let response = agent().get(url).call()?;
     let total = response.body().content_length();
     let mut reader = response

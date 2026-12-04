@@ -16,4 +16,5 @@ pub mod rtl;
 pub mod suggest;
 pub mod tagparse;
 pub mod tools;
+pub mod update;
 pub mod video;

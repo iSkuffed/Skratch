@@ -36,6 +36,7 @@ mod shell;
 mod suggest;
 mod themes;
 mod tidyrow;
+mod updates;
 mod video;
 mod visualizer;
 
@@ -348,6 +349,7 @@ pub struct Skratch {
     suggest: suggest::Suggest,
     /// Files taken out of Skratch (kept on the disk, skipped by scans).
     excluded: Vec<PathBuf>,
+    updates: updates::Updates,
 }
 
 impl Skratch {
@@ -491,9 +493,13 @@ impl Skratch {
             listen: Default::default(),
             suggest,
             excluded: Vec::new(),
+            updates: Default::default(),
         };
         app.refresh_tools();
         app.start_themes();
+        if !app.state.update_check_off {
+            app.check_for_updates();
+        }
         app
     }
 
@@ -3362,6 +3368,7 @@ impl eframe::App for Skratch {
         self.poll_themes();
         self.poll_setup();
         self.poll_pick();
+        self.poll_updates();
         self.video_housekeeping(ctx);
         if self.dialog_picks && self.fetch.is_none() && !self.fill_open && self.pick_rx.is_none() {
             self.dialog_picks = false;
@@ -3428,6 +3435,7 @@ impl eframe::App for Skratch {
             self.halo_slot = Some(ui.painter().add(egui::Shape::Noop));
             self.scratch_logo(ui.ctx());
             self.title_bar(ui, radius);
+            self.update_notice(&ui.ctx().clone());
             if let Some(text) = self.messages.last().cloned() {
                 // floats over the page, so it never pushes the layout around
                 let mut dismissed = false;

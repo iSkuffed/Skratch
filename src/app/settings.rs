@@ -105,6 +105,14 @@ pub(super) const GAPLESS: Toggle = Toggle {
     enabled: |_| true,
 };
 
+const UPDATE_CHECK: Toggle = Toggle {
+    label: "Check for updates on start",
+    hint: "Each start, GitHub is asked whether a newer Skratch is out; if one is, a small notice offers it. Nothing is installed until you press Install, and only once its signature checks out.",
+    get: |s| !s.update_check_off,
+    set: |s, on| s.update_check_off = !on,
+    enabled: |_| true,
+};
+
 /// The toggles at the top of the sidebar's SETTINGS section, in its order.
 pub(super) const SIDEBAR: [&Toggle; 9] = [
     &DOUBLE_CLICK,
@@ -312,6 +320,21 @@ impl Skratch {
                             }
                         },
                     );
+                });
+                card(ui, "Updates", |ui| {
+                    self.switch_row(ui, &UPDATE_CHECK);
+                    divider(ui);
+                    let hint = if self.updates.status.is_empty() {
+                        format!("This is version {}.", env!("CARGO_PKG_VERSION"))
+                    } else {
+                        self.updates.status.clone()
+                    };
+                    row(ui, true, "Look for a new version", &hint, |ui| {
+                        let check = egui::Button::new("Check now");
+                        if ui.add_enabled(!self.updates.checking, check).clicked() {
+                            self.check_for_updates();
+                        }
+                    });
                 });
             }
             SettingsPage::Lyrics => {
