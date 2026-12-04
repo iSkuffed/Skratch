@@ -68,7 +68,7 @@ fn tokens(pattern: &str) -> Option<Vec<Token<'_>>> {
 }
 
 /// Words that mark a bracketed tag as downloader clutter, e.g. `(Official Music Video)`.
-const NOISE: [&str; 11] = [
+const NOISE: [&str; 19] = [
     "official",
     "lyrics",
     "lyric",
@@ -80,6 +80,14 @@ const NOISE: [&str; 11] = [
     "hq",
     "4k",
     "quality",
+    "exclusive",
+    "wshh",
+    "worldstar",
+    "worldstarhiphop",
+    "premiere",
+    "shot",
+    "directed",
+    "dir",
 ];
 
 /// A YouTube video id such as `kQgCxZ4LbUQ`: 11 URL-safe characters with a digit or capitals.
@@ -134,7 +142,9 @@ fn split_feat(stem: &str) -> (String, Option<String>) {
             let bracketed = before.ends_with('(') || before.ends_with('[');
             let boundary = bracketed || before.ends_with(' ');
             // "with" is only a credit inside brackets, never in plain titles
-            if !boundary || (marker == "with " && !bracketed) {
+            if !boundary
+                || (marker == "with " && !(bracketed && names_follow(&stem[at + marker.len()..])))
+            {
                 continue;
             }
             let start = if bracketed { at - 1 } else { at };
@@ -164,6 +174,122 @@ fn split_feat(stem: &str) -> (String, Option<String>) {
         cleaned.trim().to_owned(),
         (!feat.is_empty()).then_some(feat),
     )
+}
+
+/// Whether the bracket text after "(with " names someone: "(with Lil Baby)" does, but
+/// "(with instrumental by X)" or "(with lyrics)" does not.
+fn names_follow(text: &str) -> bool {
+    let inner = &text[..text.find([')', ']']).unwrap_or(text.len())];
+    inner.starts_with(|c: char| c.is_uppercase() || c.is_ascii_digit())
+        && !inner
+            .split_whitespace()
+            .any(|word| word.eq_ignore_ascii_case("by"))
+}
+
+/// Separators between artist and title in a video title: a hyphen, en or em dash with spaces.
+const DASHES: [&str; 3] = [" - ", " \u{2013} ", " \u{2014} "];
+
+/// Splits at the first dash separator.
+fn split_dash(text: &str) -> Option<(&str, &str)> {
+    let (at, len) = DASHES
+        .iter()
+        .filter_map(|dash| text.find(dash).map(|at| (at, dash.len())))
+        .min()?;
+    Some((text[..at].trim(), text[at + len..].trim()))
+}
+
+/// `Artist "Title" (rest)` with straight or curly quotes, a dash before the quote or not.
+/// Returns the artist, the quoted title and what follows it. Only a bracket or nothing may
+/// follow, so `Song "Nickname" Remix` is not split.
+fn split_quoted(text: &str) -> Option<(&str, &str, &str)> {
+    let open = text.find(['"', '\u{201c}'])?;
+    let start = open + text[open..].chars().next()?.len_utf8();
+    let len = text[start..].find(['"', '\u{201d}'])?;
+    let close = start + len + text[start + len..].chars().next()?.len_utf8();
+    let artist = text[..open]
+        .trim()
+        .trim_end_matches(['-', '\u{2013}', '\u{2014}'])
+        .trim();
+    let title = text[start..start + len].trim();
+    let rest = text[close..].trim();
+    let fits = rest.is_empty() || rest.starts_with(['(', '[']) || split_feat(rest).1.is_some();
+    (fits && !artist.is_empty() && !title.is_empty()).then_some((artist, title, rest))
+}
+
+/// Words that start a version note rather than a title: in "Hey Jude - Remastered 2015" the
+/// part before the dash is the song, not an artist.
+const VERSIONS: [&str; 14] = [
+    "remaster",
+    "remastered",
+    "live",
+    "remix",
+    "edit",
+    "version",
+    "mono",
+    "stereo",
+    "acoustic",
+    "demo",
+    "instrumental",
+    "extended",
+    "radio",
+    "from",
+];
+
+/// Cleans a title that is a video's, like `Juice WRLD - Bad Energy (Official Audio)`, where
+/// `artist` is the artist tag (often only the channel). Handles `Artist - Title`,
+/// `Artist "Title"`, credits after a `|`, clutter in brackets and featured artists.
+/// `artist` in the result is set when the title held an artist part (it may equal the tag);
+/// `None` when there is nothing to change.
+pub fn clean_video_title(title: &str, artist: &str) -> Option<Parsed> {
+    let whole = title.split_whitespace().collect::<Vec<_>>().join(" ");
+    // "| Shot By X" and other credits after a pipe
+    let text = whole.split('|').next().unwrap_or_default().trim();
+    let same = |a: &str, b: &str| a.eq_ignore_ascii_case(b.trim());
+    let (found, song, rest) = match split_quoted(text) {
+        Some((found, song, rest)) if split_dash(found).is_none() => (Some(found), song, rest),
+        _ => match split_dash(text) {
+            // "Song - Artist" the other way round
+            Some((song, found)) if same(found, artist) && !same(song, artist) => (None, song, ""),
+            Some((found, song))
+                if !song.is_empty()
+                    && !found.chars().all(|c| c.is_ascii_digit())
+                    && (same(found, artist)
+                        || !song
+                            .split_whitespace()
+                            .next()
+                            .is_some_and(|w| VERSIONS.contains(&w.to_lowercase().as_str()))) =>
+            {
+                (Some(found), song, "")
+            }
+            _ => (None, text, ""),
+        },
+    };
+    // a featured artist may sit with the artist, in the title or after the quotes
+    let (found, mut feat) = match found {
+        Some(found) => {
+            let (found, feat) = split_feat(&strip_noise(found));
+            (Some(found), feat)
+        }
+        None => (None, None),
+    };
+    let (song, in_title) = split_feat(&strip_noise(song));
+    feat = feat.or(in_title).or_else(|| split_feat(rest).1);
+    let mut song = song
+        .trim_matches(['"', '\u{201c}', '\u{201d}'])
+        .trim()
+        .to_owned();
+    if song.is_empty() || found.as_deref().is_some_and(str::is_empty) {
+        return None;
+    }
+    if let Some(feat) = feat {
+        song.push_str(&format!(" (feat. {feat})"));
+    }
+    let changed = song != title.trim() || found.as_deref().is_some_and(|a| a != artist.trim());
+    changed.then_some(Parsed {
+        artist: found,
+        title: Some(song),
+        ..Parsed::default()
+    })
 }
 
 /// Matches `stem` (a filename without extension) against `pattern`.
@@ -306,6 +432,112 @@ mod tests {
         assert!(parse("{artist} - {title}", "NoSeparatorHere").is_none());
         assert!(parse("{artist}{title}", "A - B").is_none());
         assert!(parse("{artist} - {title}", " - Title").is_none());
+    }
+
+    fn clean(title: &str, artist: &str) -> Option<(Option<String>, String)> {
+        let parsed = clean_video_title(title, artist)?;
+        Some((parsed.artist, parsed.title?))
+    }
+    fn cleaned(artist: &str, title: &str) -> Option<(Option<String>, String)> {
+        Some((Some(artist.into()), title.into()))
+    }
+
+    #[test]
+    fn video_titles_become_artist_and_song() {
+        assert_eq!(
+            clean(
+                "Rio Da Yung OG x CEO BILLY - \"PROPER ENGLISH\" (OFFICIAL MUSIC VIDEO) | Shot By  JerrickHD",
+                "CEO BILLY"
+            ),
+            cleaned("Rio Da Yung OG x CEO BILLY", "PROPER ENGLISH")
+        );
+        assert_eq!(
+            clean(
+                "Lil Yachty - Strike (Holster) (Official Music Video)",
+                "Lyrical Lemonade"
+            ),
+            cleaned("Lil Yachty", "Strike (Holster)")
+        );
+        assert_eq!(
+            clean("Juice WRLD - Bad Energy (Official Audio)", "Juice WRLD"),
+            cleaned("Juice WRLD", "Bad Energy")
+        );
+        assert_eq!(
+            clean(
+                "Lil Uzi Vert \"Buy It\" (WSHH Exclusive - Official Audio)",
+                "WORLDSTARHIPHOP"
+            ),
+            cleaned("Lil Uzi Vert", "Buy It")
+        );
+        assert_eq!(
+            clean(
+                "Scrim - \u{201c}Fight Club [Phychosis]\u{201d} (A Man Rose From The Dead)",
+                "HYPE"
+            ),
+            cleaned("Scrim", "Fight Club [Phychosis]")
+        );
+        assert_eq!(
+            clean(
+                "03 Greedo  - Run For Yo Life [The Wolf Of Grape Street]",
+                "DatPiff"
+            ),
+            cleaned("03 Greedo", "Run For Yo Life [The Wolf Of Grape Street]")
+        );
+        assert_eq!(
+            clean(
+                "Juice WRLD - Scared Of Love (with instrumental by Ghost Loft) (Official Visualizer)",
+                "Juice WRLD"
+            ),
+            cleaned(
+                "Juice WRLD",
+                "Scared Of Love (with instrumental by Ghost Loft)"
+            )
+        );
+    }
+
+    #[test]
+    fn video_title_credits_dashes_and_features() {
+        assert_eq!(
+            clean("Polo G \u{2013} Martin & Gina (Dir. by Someone)", "Polo G"),
+            cleaned("Polo G", "Martin & Gina")
+        );
+        // a producer credit in brackets stays; after a pipe it goes
+        assert_eq!(
+            clean("Polo G - Martin & Gina (Prod. by Someone)", "Polo G"),
+            cleaned("Polo G", "Martin & Gina (Prod. by Someone)")
+        );
+        assert_eq!(
+            clean(
+                "Rod Wave ft. Lil Baby \u{2014} Heart | Prod. by X",
+                "Rod Wave"
+            ),
+            cleaned("Rod Wave", "Heart (feat. Lil Baby)")
+        );
+        assert_eq!(
+            clean("Rod Wave - Heart (with Lil Baby)", "Rod Wave"),
+            cleaned("Rod Wave", "Heart (feat. Lil Baby)")
+        );
+        // the song the other way round, with the artist tag after the dash
+        assert_eq!(
+            clean("Bad Energy - Juice WRLD", "Juice WRLD"),
+            Some((None, "Bad Energy".into()))
+        );
+        // only clutter: the artist is left alone
+        assert_eq!(
+            clean("Darkness (Official Video)", "Juice WRLD"),
+            Some((None, "Darkness".into()))
+        );
+    }
+
+    #[test]
+    fn finished_titles_are_left_alone() {
+        assert_eq!(clean("Bad Energy", "Juice WRLD"), None);
+        assert_eq!(clean("Re-Up", "Some Artist"), None);
+        assert_eq!(clean("Heart (feat. Lil Baby)", "Rod Wave"), None);
+        assert_eq!(clean("Hey Jude - Remastered 2015", "The Beatles"), None);
+        assert_eq!(clean("Song \"Nickname\" Remix", "Someone"), None);
+        // a track number is not an artist
+        assert_eq!(clean("01 - Invented Song", "The Band"), None);
     }
 
     #[test]

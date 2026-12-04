@@ -1,6 +1,6 @@
 //! The rows of the Tidy up lists: one card per song, with its cover, who it is, what is wrong
 //! or what would change, and the buttons for it on the right.
-use super::{Skratch, display, time};
+use super::{Skratch, shown, time};
 use crate::style;
 use eframe::egui::{self, Color32, CornerRadius, Rect, RichText, Sense, TextureId, pos2, vec2};
 use skratch::{model::Track, suggest::Choice};
@@ -30,7 +30,7 @@ pub(super) fn card(
     ui.painter().rect_filled(
         body,
         CornerRadius::same(10),
-        style::RAISED.gamma_multiply(0.7),
+        style::raised().gamma_multiply(0.7),
     );
     let inner = body.shrink2(vec2(10.0, 8.0));
     let split = (inner.right() - buttons_w).max(inner.left() + 160.0);
@@ -58,13 +58,13 @@ pub(super) fn cover(ui: &mut egui::Ui, texture: Option<TextureId>, empty: &str) 
         None => {
             let (rect, _) = ui.allocate_exact_size(vec2(THUMB, THUMB), Sense::hover());
             ui.painter()
-                .rect_filled(rect, CornerRadius::same(6), style::PANEL);
+                .rect_filled(rect, CornerRadius::same(6), style::panel());
             ui.painter().text(
                 rect.center(),
                 egui::Align2::CENTER_CENTER,
                 empty,
                 egui::FontId::proportional(11.0),
-                style::CREAM_DIM,
+                style::cream_dim(),
             );
         }
     }
@@ -74,7 +74,7 @@ pub(super) fn cover(ui: &mut egui::Ui, texture: Option<TextureId>, empty: &str) 
 pub(super) fn arrow(ui: &mut egui::Ui) {
     let (rect, _) = ui.allocate_exact_size(vec2(16.0, THUMB), Sense::hover());
     let c = rect.center();
-    let stroke = egui::Stroke::new(1.6_f32, style::CREAM_DIM);
+    let stroke = egui::Stroke::new(1.6_f32, style::cream_dim());
     let painter = ui.painter();
     painter.line_segment([pos2(c.x - 5.0, c.y), pos2(c.x + 5.0, c.y)], stroke);
     painter.line_segment([pos2(c.x + 1.0, c.y - 4.5), pos2(c.x + 5.0, c.y)], stroke);
@@ -83,9 +83,15 @@ pub(super) fn arrow(ui: &mut egui::Ui) {
 
 /// The first two lines of a card: the song's title, then who it is by and where it lives.
 pub(super) fn identity(ui: &mut egui::Ui, track: &Track) {
-    let title = display(&track.title, "Untitled");
+    let title = shown(&track.title, "Untitled");
     ui.add(
-        egui::Label::new(RichText::new(title).size(15.0).strong().color(style::CREAM)).truncate(),
+        egui::Label::new(
+            RichText::new(title)
+                .size(15.0)
+                .strong()
+                .color(style::cream()),
+        )
+        .truncate(),
     );
     let name = track
         .path
@@ -95,12 +101,12 @@ pub(super) fn identity(ui: &mut egui::Ui, track: &Track) {
         .into_owned();
     let line = format!(
         "{}  ·  {}  ·  {}  ·  {}",
-        display(&track.artist, "Unknown artist"),
-        display(&track.album, "No album"),
+        shown(&track.artist, "Unknown artist"),
+        shown(&track.album, "No album"),
         time(track.duration),
         name
     );
-    ui.add(egui::Label::new(RichText::new(line).size(12.0).color(style::CREAM_DIM)).truncate())
+    ui.add(egui::Label::new(RichText::new(line).size(12.0).color(style::cream_dim())).truncate())
         .on_hover_text(track.path.display().to_string());
 }
 
@@ -110,16 +116,16 @@ pub(super) fn change_line(ui: &mut egui::Ui, field: &str, from: &str, to: &str, 
         ui.spacing_mut().item_spacing.x = 6.0;
         ui.add_sized(
             [FIELD_W, 15.0],
-            egui::Label::new(RichText::new(field).size(12.0).color(style::CREAM_DIM)),
+            egui::Label::new(RichText::new(field).size(12.0).color(style::cream_dim())),
         );
         let from = if from.is_empty() {
             RichText::new("none").size(12.0).italics()
         } else {
-            RichText::new(from).size(12.0)
+            RichText::new(shown(from, "")).size(12.0)
         };
-        ui.label(from.color(style::CREAM_DIM));
-        ui.label(RichText::new("→").size(12.0).color(style::CREAM_DIM));
-        ui.add(egui::Label::new(RichText::new(to).size(12.0).color(accent)).truncate());
+        ui.label(from.color(style::cream_dim()));
+        ui.label(RichText::new("→").size(12.0).color(style::cream_dim()));
+        ui.add(egui::Label::new(RichText::new(shown(to, "")).size(12.0).color(accent)).truncate());
     });
 }
 
@@ -144,7 +150,7 @@ pub(super) fn changes(ui: &mut egui::Ui, choice: &Choice, has_cover: bool, accen
     }
     if total > shown {
         let more = format!("+{} more", total - shown);
-        ui.label(RichText::new(more).size(12.0).color(style::CREAM_DIM));
+        ui.label(RichText::new(more).size(12.0).color(style::cream_dim()));
     }
 }
 

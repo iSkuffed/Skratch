@@ -6,6 +6,7 @@ mod artwork;
 mod service;
 mod state;
 mod style;
+mod theme;
 
 use std::path::PathBuf;
 

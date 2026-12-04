@@ -1,6 +1,6 @@
 //! The "Now playing" page: a big spinning record next to a panel the user can switch
 //! between the track details, the queue and the whole library.
-use super::{Action, Skratch, display, lyricview, matches_query};
+use super::{Action, Skratch, lyricview, matches_query, shown};
 use crate::{
     state::{NowPanel, RhymeShow, Source, VizStyle},
     style,
@@ -244,7 +244,12 @@ impl DrawerLayout {
 /// A section title in the drawer: big, centred, over a thin rule.
 fn drawer_title(ui: &mut egui::Ui, text: &str) {
     ui.vertical_centered(|ui| {
-        ui.label(RichText::new(text).size(15.0).strong().color(style::CREAM));
+        ui.label(
+            RichText::new(text)
+                .size(15.0)
+                .strong()
+                .color(style::cream()),
+        );
     });
     ui.separator();
 }
@@ -306,7 +311,8 @@ impl Skratch {
                     };
                     let mut mesh = egui::Mesh::with_texture(texture);
                     // three columns: transparent on the left, full tint from 60% across
-                    for (u, alpha) in [(0.0, 0.0), (0.6, 32.0), (1.0, 32.0)] {
+                    let tint = 32.0 * style::theme().effects.mood;
+                    for (u, alpha) in [(0.0, 0.0), (0.6, tint), (1.0, tint)] {
                         let x = egui::lerp(poster.x_range(), u);
                         for v in [0.0, 1.0] {
                             mesh.vertices.push(egui::epaint::Vertex {
@@ -331,14 +337,39 @@ impl Skratch {
                 }
                 // a faint halo in the track's colour that swells with the bass
                 let beat = self.beat;
-                for (grow, alpha, reach) in
+                let reach_by = style::theme().turntable.halo_reach;
+                let discs: Vec<(f32, egui::Color32)> = if self.state.effects.halo {
                     [(1.4, 0.04, 0.22), (1.25, 0.05, 0.13), (1.1, 0.07, 0.06)]
+                        .into_iter()
+                        .map(|(grow, alpha, reach)| {
+                            (
+                                r * (grow + reach * beat) * reach_by,
+                                self.accent.gamma_multiply(alpha + 0.04 * beat),
+                            )
+                        })
+                        .collect()
+                } else {
+                    Vec::new()
+                };
+                let halo: Vec<egui::Shape> = discs
+                    .iter()
+                    .map(|&(radius, colour)| egui::Shape::circle_filled(centre, radius, colour))
+                    .collect();
+                self.halo_now = (!discs.is_empty()).then_some((centre, discs));
+                match self
+                    .halo_slot
+                    .filter(|_| style::theme().turntable.halo_under_panels)
                 {
-                    ui.painter().circle_filled(
-                        centre,
-                        r * (grow + reach * beat),
-                        self.accent.gamma_multiply(alpha + 0.04 * beat),
-                    );
+                    // under the panels and unclipped, so it shows through their glass
+                    Some(slot) => {
+                        // `with_clip_rect` would only narrow the page's clip
+                        let mut painter = ui.painter().clone();
+                        painter.set_clip_rect(ui.ctx().content_rect());
+                        painter.set(slot, egui::Shape::Vec(halo));
+                    }
+                    None => {
+                        ui.painter().extend(halo);
+                    }
                 }
                 let hit = egui::Rect::from_center_size(centre, vec2(2.0 * r, 2.0 * r));
                 let response = ui
@@ -348,26 +379,58 @@ impl Skratch {
                 if response.clicked() {
                     self.action = Some(Action::Pause);
                 }
-                if self.state.look.depth {
-                    style::shadow_disc(ui.painter(), centre, r);
+                if self.now_playing_art() == crate::theme::Art::Cover {
+                    // the cover itself, as a large rounded square; no turntable
+                    let round = (r * 0.06).max(8.0);
+                    if self.state.look.depth {
+                        style::shadow(ui.painter(), hit, round);
+                    }
+                    match art {
+                        Some(id) => {
+                            egui::Image::new((id, hit.size()))
+                                .corner_radius(round)
+                                .paint_at(ui, hit);
+                        }
+                        None => style::sleeve(
+                            ui.painter(),
+                            hit,
+                            &format!("{}{}", track.artist, track.album),
+                        ),
+                    }
+                    if let Some(old) = old_art.filter(|_| art_mix < 1.0) {
+                        egui::Image::new((old, hit.size()))
+                            .corner_radius(round)
+                            .tint(egui::Color32::WHITE.gamma_multiply(1.0 - art_mix))
+                            .paint_at(ui, hit);
+                    }
+                    ui.painter().rect_stroke(
+                        hit,
+                        round,
+                        egui::Stroke::new(1.0_f32, egui::Color32::from_white_alpha(30)),
+                        egui::StrokeKind::Inside,
+                    );
+                } else {
+                    if self.state.look.depth {
+                        style::shadow_disc(ui.painter(), centre, r);
+                    }
+                    style::record_fading(
+                        ui.painter(),
+                        centre,
+                        r,
+                        art,
+                        old_art.map(|id| (id, 1.0 - art_mix)),
+                        label,
+                        self.spin,
+                    );
+                    style::tonearm(
+                        ui.painter(),
+                        centre + vec2(92.0, -54.0) * scale,
+                        self.arm,
+                        progress,
+                        self.accent,
+                        scale,
+                    );
                 }
-                style::record_fading(
-                    ui.painter(),
-                    centre,
-                    r,
-                    art,
-                    old_art.map(|id| (id, 1.0 - art_mix)),
-                    label,
-                    self.spin,
-                );
-                style::tonearm(
-                    ui.painter(),
-                    centre + vec2(92.0, -54.0) * scale,
-                    self.arm,
-                    progress,
-                    self.accent,
-                    scale,
-                );
 
                 // suggested fixes, above the record; hidden when the window is too short for them
                 let card_height = (centre.y - r * 1.05 - 18.0 - area.top()).min(190.0);
@@ -490,9 +553,9 @@ impl Skratch {
                 label.push_str(" ›");
             }
             let mut text = RichText::new(label).size(12.0).strong().color(if active {
-                style::CREAM
+                style::cream()
             } else {
-                style::CREAM_DIM
+                style::cream_dim()
             });
             if active {
                 text = text.underline();
@@ -579,7 +642,7 @@ impl Skratch {
             .iter()
             .map(|(_, text, _)| {
                 ui.painter()
-                    .layout_no_wrap(text.clone(), font.clone(), style::CREAM)
+                    .layout_no_wrap(text.clone(), font.clone(), style::cream())
             })
             .collect();
         let natural = LEAD
@@ -612,9 +675,9 @@ impl Skratch {
             let painter = inner.painter();
             painter.rect_filled(item, 11, egui::Color32::from_white_alpha(fill));
             let colour = if *selected || response.hovered() {
-                style::CREAM
+                style::cream()
             } else {
-                style::CREAM_DIM
+                style::cream_dim()
             };
             painter.galley_with_override_text_color(
                 pos2(item.left() + PAD, item.center().y - galley.size().y / 2.0),
@@ -787,6 +850,14 @@ impl Skratch {
         });
     }
 
+    /// The colour of the lyric line being sung: the accent, or white in themes that say so.
+    pub(super) fn lyric_colour(&self) -> egui::Color32 {
+        match style::theme().lyrics.current {
+            crate::theme::Tint::Accent => self.accent,
+            crate::theme::Tint::Text => style::cream(),
+        }
+    }
+
     /// Whether the visualizer's ring is drawn around the record on the left, not in the panel.
     fn ring_on_record(&self) -> bool {
         let cfg = &self.state.visualizer;
@@ -885,13 +956,13 @@ impl Skratch {
         };
         self.drawer.out = out;
         let colour = if self.drawer.open || over {
-            style::CREAM
+            style::cream()
         } else {
-            style::CREAM_DIM
+            style::cream_dim()
         };
         if out <= 0.0 {
             if gear {
-                style::gear(ui.painter(), layout.gear_at(out), 9.0, colour);
+                style::sliders(ui.painter(), layout.gear_at(out), 9.0, colour);
             }
             return;
         }
@@ -918,7 +989,7 @@ impl Skratch {
                     // the gear stays fully there while the drawer fades in around it
                     let mut painter = ui.painter().clone();
                     painter.set_opacity(1.0);
-                    style::gear(&painter, layout.gear_at(out), 9.0, colour);
+                    style::sliders(&painter, layout.gear_at(out), 9.0, colour);
                 }
                 ui.scope_builder(
                     egui::UiBuilder::new().max_rect(layout.content.translate(shift)),
@@ -956,29 +1027,32 @@ impl Skratch {
             .over(Rect::from_min_size(ui.cursor().min, vec2(1.0, 100.0)));
         reveal.show(ui, |ui| {
             ui.label(
-                RichText::new(&track.title)
+                RichText::new(skratch::rtl::rtl_display(&track.title))
                     .font(style::display(36.0))
                     .strong()
-                    .color(style::CREAM),
+                    .color(style::cream()),
             )
         });
         reveal.show(ui, |ui| {
             ui.label(
-                RichText::new(display(&track.artist, "Unknown artist"))
+                RichText::new(shown(&track.artist, "Unknown artist"))
                     .size(22.0)
                     .color(self.accent),
             )
         });
-        let album = [Some(track.album.clone()), track.year.map(|y| y.to_string())]
-            .into_iter()
-            .flatten()
-            .filter(|part| !part.is_empty())
-            .collect::<Vec<_>>()
-            .join("  ·  ");
+        let album = [
+            Some(shown(&track.album, "").into_owned()),
+            track.year.map(|y| y.to_string()),
+        ]
+        .into_iter()
+        .flatten()
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join("  ·  ");
         if !album.is_empty() {
             ui.add_space(6.0);
             reveal.show(ui, |ui| {
-                ui.label(RichText::new(album).size(16.0).color(style::CREAM_DIM))
+                ui.label(RichText::new(album).size(16.0).color(style::cream_dim()))
             });
         }
         ui.add_space(10.0);
@@ -992,7 +1066,7 @@ impl Skratch {
     fn lyrics_menu(&mut self, ui: &mut egui::Ui, track: &Track) -> bool {
         let dir = self.data_dir.join("lyrics");
         let mut acted = false;
-        ui.checkbox(&mut self.state.visualizer.lyrics, "Lyrics")
+        style::checkbox(ui, &mut self.state.visualizer.lyrics, "Lyrics")
             .on_hover_text("Show the lyrics over the visualizer, on its tab and full screen");
         self.lyric_style_menu(ui);
         ui.separator();
@@ -1085,7 +1159,7 @@ impl Skratch {
             egui::CollapsingHeader::new(
                 RichText::new("What each source said")
                     .size(12.0)
-                    .color(style::CREAM_DIM),
+                    .color(style::cream_dim()),
             )
             .id_salt("lyric-notes")
             .show(ui, |ui| {
@@ -1093,7 +1167,7 @@ impl Skratch {
                     ui.label(
                         RichText::new(format!("{source}: {said}"))
                             .size(12.0)
-                            .color(style::CREAM_DIM),
+                            .color(style::cream_dim()),
                     );
                 }
             });
@@ -1101,10 +1175,14 @@ impl Skratch {
         match &self.lyrics.other_state {
             OtherState::Idle => {}
             OtherState::Searching => {
-                ui.label(RichText::new("Looking...").small().color(style::CREAM_DIM));
+                ui.label(
+                    RichText::new("Looking...")
+                        .small()
+                        .color(style::cream_dim()),
+                );
             }
             OtherState::NothingElse(note) => {
-                ui.label(RichText::new(note).small().color(style::CREAM_DIM));
+                ui.label(RichText::new(note).small().color(style::cream_dim()));
             }
         }
         acted
@@ -1113,18 +1191,20 @@ impl Skratch {
     /// Every effect on the lyrics panel can be switched off here.
     fn lyric_style_menu(&mut self, ui: &mut egui::Ui) {
         let style = &mut self.state.lyric_style;
-        ui.checkbox(&mut style.fade, "Fade lines away from the current one");
-        ui.checkbox(&mut style.ad_libs, "Smaller, dimmer (ad-libs)");
-        ui.checkbox(&mut style.effects, "Show text effects ({wave|...})");
-        ui.checkbox(
+        style::checkbox(ui, &mut style.fade, "Fade lines away from the current one");
+        style::checkbox(ui, &mut style.ad_libs, "Smaller, dimmer (ad-libs)");
+        style::checkbox(ui, &mut style.effects, "Show text effects ({wave|...})");
+        style::checkbox(
+            ui,
             &mut style.effects_live_only,
             "Effects only on the line being sung",
         );
-        ui.checkbox(&mut style.animate, "Animate effects");
-        ui.checkbox(&mut style.sweep, "Fill the sung line as it goes");
-        ui.checkbox(&mut style.shadow, "Soft shadow behind the text");
-        ui.checkbox(&mut style.source, "Say where the lyrics came from");
-        ui.checkbox(
+        style::checkbox(ui, &mut style.animate, "Animate effects");
+        style::checkbox(ui, &mut style.sweep, "Fill the sung line as it goes");
+        style::checkbox(ui, &mut style.shadow, "Soft shadow behind the text");
+        style::checkbox(ui, &mut style.source, "Say where the lyrics came from");
+        style::checkbox(
+            ui,
             &mut style.logo_scratch,
             "Logo scratches when a line says \"scratch\"",
         );
@@ -1190,12 +1270,12 @@ impl Skratch {
                 "One line per lyric. Add [mm:ss.xx] to the start of a line to make it follow the song; effects are written as {wave|words}.",
             )
             .small()
-            .color(style::CREAM_DIM),
+            .color(style::cream_dim()),
         );
         // effects wrap the selected words, or the whole line when nothing is selected
         let mut effect: Option<lyricfx::Edit> = None;
         ui.horizontal_wrapped(|ui| {
-            ui.label(RichText::new("Effect").small().color(style::CREAM_DIM));
+            ui.label(RichText::new("Effect").small().color(style::cream_dim()));
             for (name, flag) in lyricfx::NAMES {
                 if ui
                     .small_button(name)
@@ -1211,7 +1291,7 @@ impl Skratch {
         });
         // hand-set rhymes: the same colour on words that rhyme, whatever the dictionary thinks
         ui.horizontal_wrapped(|ui| {
-            ui.label(RichText::new("Rhyme").small().color(style::CREAM_DIM));
+            ui.label(RichText::new("Rhyme").small().color(style::cream_dim()));
             for n in 1..=lyricfx::RHYME_COLORS {
                 let swatch = egui::Button::new(RichText::new("  ").small())
                     .fill(lyricview::rhyme_color(usize::from(n) - 1))
@@ -1359,9 +1439,20 @@ impl Skratch {
         } else {
             height
         };
+        if self.lyrics.rtl.is_none()
+            && let Status::Found(found) = &self.lyrics.status
+        {
+            self.lyrics.rtl = Some(match found {
+                Lyrics::Plain(text) => skratch::lyrics::reads_rtl(text.lines()),
+                Lyrics::Synced(lines) => {
+                    skratch::lyrics::reads_rtl(lines.iter().map(|(_, t)| t.as_str()))
+                }
+            });
+        }
         let look = lyricview::Look {
             style: &shown,
             time: ui.input(|i| i.time),
+            rtl: self.lyrics.rtl.unwrap_or(false),
         };
         if self.lyrics.marks.is_none()
             && shown.rhymes != RhymeShow::Off
@@ -1373,7 +1464,15 @@ impl Skratch {
             };
             self.lyrics.marks = Some(lyricview::rhyme_marks(&texts));
         }
-        let dim = |text: String| RichText::new(text).size(18.0).color(style::CREAM_DIM);
+        let dim = |text: String| RichText::new(text).size(18.0).color(style::cream_dim());
+        // in white, the part of the sung line still to come is a dimmed white
+        let sung = self.lyric_colour();
+        let unsung = if style::theme().lyrics.current == crate::theme::Tint::Accent {
+            style::cream()
+        } else {
+            sung.gamma_multiply(0.45)
+        };
+        let current_face = style::theme().lyrics.current_face == crate::theme::Face::Display;
         match &self.lyrics.status {
             Status::Loading => {
                 ui.add_space(8.0);
@@ -1396,7 +1495,8 @@ impl Skratch {
                             let spec = lyricview::Spec {
                                 size: 18.0,
                                 scale: 1.0,
-                                color: style::CREAM,
+                                color: style::cream(),
+                                display: false,
                                 fade: 1.0,
                                 effects: true,
                                 rhyme: if shown.rhymes == RhymeShow::Off {
@@ -1432,12 +1532,13 @@ impl Skratch {
                             let ctx = ui.ctx();
                             let live = if here { lyricview::LIVE_SCALE } else { 1.0 };
                             let scale = ctx.animate_value_with_time(id.with(0), live, 0.25);
+                            let others = style::theme().lyrics.others;
                             let fade = if here {
                                 1.0
                             } else if shown.fade {
-                                (0.95 - 0.1 * away).max(0.3)
+                                (0.95 - 0.1 * away).max(0.3) * others
                             } else {
-                                0.8
+                                0.8 * others
                             };
                             let fade = ctx.animate_value_with_time(id.with(1), fade, 0.25);
                             // rhyme colours fade out with distance from the sung line
@@ -1454,23 +1555,24 @@ impl Skratch {
                                 RhymeShow::Off => false,
                             };
                             let found = if show { found } else { &[] };
-                            // the sung line fills with the accent colour as its time runs out
+                            // the sung line fills with its colour as its time runs out
                             let sweep = (here && shown.sweep && self.playing).then(|| {
                                 let words = lyricview::line_syllables(text);
                                 let next = lines.get(i + 1).map_or(*time + 5.0, |l| l.0);
                                 let span = (next - time).clamp(0.5, 0.45 * f64::from(words) + 0.6);
-                                (((now - time) / span).clamp(0.0, 1.0) as f32, self.accent)
+                                (((now - time) / span).clamp(0.0, 1.0) as f32, sung)
                             });
                             let spec = lyricview::Spec {
                                 size: 20.0,
                                 scale,
                                 color: if sweep.is_some() {
-                                    style::CREAM
+                                    unsung
                                 } else if here {
-                                    self.accent
+                                    sung
                                 } else {
-                                    style::CREAM_DIM
+                                    style::cream_dim()
                                 },
+                                display: here && current_face,
                                 fade,
                                 effects: here || !shown.effects_live_only,
                                 rhyme: if show { rhyme } else { 0.0 },
@@ -1500,7 +1602,7 @@ impl Skratch {
                 ui.with_layout(egui::Layout::right_to_left(Align::Min), |ui| {
                     let text = RichText::new(format!("from {}", origin.label()))
                         .size(11.0)
-                        .color(style::CREAM_DIM);
+                        .color(style::cream_dim());
                     // a service's name is a link to its page for this song
                     match self
                         .lyrics
@@ -1517,7 +1619,7 @@ impl Skratch {
                                 ui.painter().hline(
                                     link.rect.x_range(),
                                     link.rect.bottom() - 1.0,
-                                    egui::Stroke::new(1.0_f32, style::CREAM_DIM),
+                                    egui::Stroke::new(1.0_f32, style::cream_dim()),
                                 );
                             }
                             if link.clicked() {
@@ -1590,7 +1692,7 @@ impl Skratch {
                 (false, false) => "No tracks yet.",
             };
             ui.add_space(8.0);
-            ui.label(RichText::new(nothing).color(style::CREAM_DIM));
+            ui.label(RichText::new(nothing).color(style::cream_dim()));
         }
         let current = self.state.queue.current_id();
         let now = ui.input(|i| i.time);

@@ -12,6 +12,8 @@ use std::{sync::Arc, time::Duration};
 pub struct Look<'a> {
     pub style: &'a crate::state::LyricStyle,
     pub time: f64,
+    /// The song reads right to left: lines with RTL letters all sit against the right edge.
+    pub rtl: bool,
 }
 
 /// One colour per rhyme group.
@@ -109,8 +111,11 @@ pub const LIVE_SCALE: f32 = 1.25;
 pub struct Spec {
     pub size: f32,
     pub color: Color32,
-    /// Drawn this much bigger around the line's left edge. Scaling happens when painting, so the
-    /// text is never laid out again and the list never moves while a line grows or shrinks.
+    /// In the display face (the theme's heading type) instead of the body's.
+    pub display: bool,
+    /// Drawn this much bigger around the line's left edge (right edge for RTL lines). Scaling
+    /// happens when painting, so the text is never laid out again and the list never moves
+    /// while a line grows or shrinks.
     pub scale: f32,
     /// Opacity, applied when painting so that fading never needs the text laid out again.
     pub fade: f32,
@@ -134,7 +139,13 @@ pub fn draw_line(
     let (base, color, fade) = (spec.size, spec.color, spec.fade);
     let width = ui.available_width();
     // lines far outside the view are not laid out again: their height is remembered
-    let key = egui::Id::new(("lyric-height", text, width as i32, base as i32));
+    let key = egui::Id::new((
+        "lyric-height",
+        text,
+        width as i32,
+        base as i32,
+        spec.display,
+    ));
     if let Some(height) = ui.data(|d| d.get_temp::<f32>(key)) {
         let rect = egui::Rect::from_min_size(ui.cursor().min, Vec2::new(width, height));
         if !ui.clip_rect().expand(300.0).intersects(rect) {
@@ -149,6 +160,10 @@ pub fn draw_line(
         parsed.fx.iter_mut().for_each(|fx| *fx = 0);
     }
     let count = parsed.chars.len();
+    let plain: String = parsed.chars.iter().collect();
+    let rtl = skratch::rtl::has_rtl(&plain);
+    // a line that reads right to left sits against the right edge, like the singer's script
+    let right = rtl && (look.rtl || skratch::rtl::starts_rtl(&plain));
     // rhyme group and ad-lib state of every char
     let mut group: Vec<Option<usize>> = vec![None; count];
     let mut byte = 0;
@@ -235,7 +250,11 @@ pub fn draw_line(
             &text,
             0.0,
             TextFormat {
-                font_id: FontId::proportional(look.size),
+                font_id: if spec.display {
+                    crate::style::display(look.size)
+                } else {
+                    FontId::proportional(look.size)
+                },
                 color: look.color,
                 italics: look.italic,
                 ..TextFormat::default()
@@ -247,6 +266,33 @@ pub fn draw_line(
     let (mut x, mut y, mut row_h) = (0.0_f32, 0.0_f32, 0.0_f32);
     let mut row_start = 0;
     let mut any_moving = false;
+    // kept clear of the scroll bar, which covers the column's right edge when it shows
+    let pad = ui.spacing().scroll.bar_width;
+    if rtl {
+        // drawn a row at a time in visual order, without effects or rhyme colours
+        let look = Look1 {
+            size: base,
+            color,
+            italic: false,
+            rhymed: false,
+        };
+        for row in skratch::rtl::rows(&plain, wrap, |s| layout(s.to_owned(), look).size().x) {
+            let galley = layout(row, look);
+            let size = galley.size();
+            let x = if right { width - pad - size.x } else { 0.0 };
+            pieces.push(Piece {
+                rhymed: false,
+                at: Vec2::new(x, y),
+                fx: 0,
+                index: 0,
+                size: size.y,
+                galley,
+            });
+            y += size.y;
+        }
+        row_start = pieces.len();
+        words.clear();
+    }
     for word in words {
         let looks: Vec<Look1> = word.clone().map(char_look).collect();
         let fxs: Vec<u8> = word.clone().map(|i| parsed.fx[i]).collect();
@@ -308,6 +354,16 @@ pub fn draw_line(
     let time = look.time as f32;
     let mut painter = ui.painter().clone();
     painter.multiply_opacity(fade);
+    // lines dissolve towards the top and bottom of the view instead of being cut off there
+    let ramp = crate::style::theme().lyrics.edge_fade;
+    let view = ui.clip_rect();
+    let edge = |y: f32| {
+        if ramp <= 0.0 {
+            1.0
+        } else {
+            ((y - view.top()).min(view.bottom() - y) / ramp).clamp(0.0, 1.0)
+        }
+    };
     // the sweep: each piece gets a share of the line in proportion to its syllables
     let weights: Vec<f32> = pieces
         .iter()
@@ -324,7 +380,12 @@ pub fn draw_line(
     let total: f32 = weights.iter().sum::<f32>().max(0.01);
     let mut before = 0.0;
     let grow = (spec.scale != 1.0).then(|| {
-        let pivot = Pos2::new(rect.left(), rect.center().y).to_vec2();
+        let edge = if right {
+            rect.right() - pad
+        } else {
+            rect.left()
+        };
+        let pivot = Pos2::new(edge, rect.center().y).to_vec2();
         egui::emath::TSTransform::new(pivot - spec.scale * pivot, spec.scale)
     });
     for (piece, weight) in pieces.iter().zip(&weights) {
@@ -339,6 +400,15 @@ pub fn draw_line(
                 let jitter = |s: u32| (((n >> s) & 0xff) as f32 / 255.0 - 0.5) * piece.size * 0.12;
                 at += Vec2::new(jitter(0), jitter(8));
             }
+        }
+        let mut painter = painter.clone();
+        let centre_y = grow.map_or(at.y + piece.size / 2.0, |g| {
+            (g * Pos2::new(at.x, at.y + piece.size / 2.0)).y
+        });
+        painter.multiply_opacity(edge(centre_y));
+        if painter.opacity() <= 0.0 {
+            before += weight;
+            continue;
         }
         // a halo: four faint dark copies just behind the text, nothing for lines that are fading out
         if style.shadow && fade > 0.15 {
@@ -368,6 +438,10 @@ pub fn draw_line(
             if done > 0.0 {
                 let size = piece.galley.size();
                 let mut clip = egui::Rect::from_min_size(at, Vec2::new(size.x * done, size.y));
+                if right {
+                    // right-to-left lines fill from their right end
+                    clip = clip.translate(Vec2::new(size.x * (1.0 - done), 0.0));
+                }
                 let mut shape = egui::epaint::TextShape::new(at, piece.galley.clone(), sung);
                 shape.override_text_color = Some(sung);
                 let mut shape = egui::Shape::Text(shape);

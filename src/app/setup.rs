@@ -48,13 +48,18 @@ fn missing_downloads(tools: &Status) -> Vec<Step> {
 }
 
 fn ticked(ui: &mut egui::Ui, text: &str) {
-    ui.add_enabled(false, egui::Checkbox::new(&mut true, text));
+    ui.add_enabled_ui(false, |ui| style::checkbox(ui, &mut true, text));
 }
 
 fn row_title(ui: &mut egui::Ui, text: &str) {
     ui.add_space(12.0);
     ui.separator();
-    ui.label(RichText::new(text).size(16.0).strong().color(style::CREAM));
+    ui.label(
+        RichText::new(text)
+            .size(16.0)
+            .strong()
+            .color(style::cream()),
+    );
     ui.add_space(2.0);
 }
 
@@ -133,7 +138,7 @@ impl Skratch {
         ))
         .rect_filled(
             ctx.content_rect(),
-            CornerRadius::same(style::RADIUS),
+            CornerRadius::same(style::theme().shape.card_radius),
             Color32::from_black_alpha(170),
         );
         egui::Window::new("setup")
@@ -154,7 +159,7 @@ impl Skratch {
             RichText::new("Welcome to Skratch")
                 .size(26.0)
                 .strong()
-                .color(style::CREAM),
+                .color(style::cream()),
         );
         ui.label(
             RichText::new(
@@ -253,10 +258,9 @@ impl Skratch {
                 self.start_job(vec![Step::UpdateYtDlp], false);
             }
         } else if let Some(setup) = self.setup.as_mut() {
-            ui.add_enabled(
-                !busy,
-                egui::Checkbox::new(&mut setup.downloads, "Let me download music from links"),
-            );
+            ui.add_enabled_ui(!busy, |ui| {
+                style::checkbox(ui, &mut setup.downloads, "Let me download music from links")
+            });
             ui.label(RichText::new("Fetches what is missing:").small().weak());
             if steps.contains(&Step::YtDlp) {
                 ui.label(RichText::new("   yt-dlp, grabs the audio. About 40 MB.").small());

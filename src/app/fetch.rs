@@ -173,7 +173,7 @@ impl Skratch {
                     let why = if fetch.stopped { "stopped" } else { "MusicBrainz did not respond (try again later)" };
                     ui.label(RichText::new(format!("Looked up {done} of {total}: {why}.")).color(accent));
                 }
-                ui.checkbox(&mut fetch.replace, "Replace existing values too (otherwise only empty fields are filled)");
+                crate::style::checkbox(ui, &mut fetch.replace, "Replace existing values too (otherwise only empty fields are filled)");
                 ui.separator();
                 crate::style::scroll().max_height(380.0).show_rows(ui, 22.0, fetch.rows.len(), |ui, range| {
                     for row in &mut fetch.rows[range] {

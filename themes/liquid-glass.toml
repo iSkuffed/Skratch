@@ -1,0 +1,100 @@
+# Liquid Glass: Skratch dressed the way Apple's 2025 design dresses macOS and iOS.
+#
+# The playing cover, blurred and darkened, fills the window. The sidebar and the player bar
+# float over it as panes of frosted glass: see-through fills, a sheen along the top edge, a
+# thin light rim and a soft shadow. Corners are large, buttons are capsules, checkboxes are
+# switches, the window buttons are the red, yellow and green dots on the left, and the type is
+# Inter. The accent takes the cover's hue and is kept for controls; lyrics, the visualizer and
+# the logo are white.
+#
+# Every key is explained in classic.toml; keys left out here keep the classic value.
+
+name = "Liquid Glass"
+author = "Skratch"
+description = "Frosted glass panels floating over the blurred cover."
+base = "dark"
+
+[colors]
+background = "#0c0c10"
+title_bar = "#00000000"    # clear: the title bar is part of the backdrop
+sidebar = "#ffffff0d"      # thin glass: a faint white veil, the backdrop shows through
+panel = "#00000000"        # the page sits straight on the backdrop
+player_bar = "#ffffff10"
+popup = "#25252b"          # menus and dialogs: solid, so they read over anything
+field = "#00000038"        # text boxes: a slightly darker veil
+raised = "#ffffff16"       # Apple's fills are thin white veils, not solid greys
+raised_hover = "#ffffff2a"
+edge = "#ffffff24"
+separator = "#ffffff18"
+text = "#f5f5f7"
+label = "#e5e5ea"
+text_dim = "#a1a1aa"
+text_hover = "#ffffff"
+accent = "#0a84ff"         # the system blue, for covers with no colour to follow
+follow_cover = true
+close_hover = "#ff5f57"
+
+[shape]
+window_radius = 22
+card_radius = 20
+widget_radius = 99         # larger than any button is tall, so buttons become capsules
+popup_radius = 18
+menu_radius = 14
+panel_radius = 24
+player_radius = 30
+item_spacing = [8.0, 8.0]
+button_padding = [10.0, 4.0]
+
+[layout]
+floating_panels = true
+panel_gap = 12.0
+sidebar = "left"
+window_buttons = "left"
+window_button_style = "traffic_lights"
+checkbox_style = "switch"
+logo_tint = "text"
+
+[glass]
+enabled = true
+highlight = 0.03     # barely any sheen: thin glass, not a glossy button
+rim = 0.2
+shadow = 0.3           # light: the shadow also lies under the glass and would cloud it
+frost = 26.0           # the halo under the glass is softened, like iOS's frosted panels
+
+[backdrop]
+kind = "cover"
+gradient = ["#1d2b4d", "#141026", "#0b0b10"]   # shown while nothing is playing
+blur = 9.0
+saturation = 1.6
+dim = 0.66
+
+[effects]
+grain = 0.012        # just enough to hide banding in the backdrop
+mood = 0.0           # the backdrop already carries the cover's colour
+wash = 0.0
+shadows = 1.0
+
+[fonts]
+body = "inter"
+display = "inter-semibold"
+heading_size = 28.0
+
+[turntable]
+record = "#121216"
+arm = "#c9ccd2"              # silver
+arm_style = "metal"
+halo_under_panels = true     # the glow shows through the glass
+halo_reach = 1.3             # and reaches far enough under it to be seen
+
+[lyrics]
+current = "text"
+current_face = "display"
+others = 0.55
+edge_fade = 48.0
+
+[visualizer]
+color = "text"
+opacity = 0.35
+
+[options]
+now_playing_art = "cover"

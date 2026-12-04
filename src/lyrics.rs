@@ -898,6 +898,9 @@ pub struct Lookup {
     pub editing: Option<String>,
     /// Rhyme marks for each line of the lyrics in `status`; worked out on first display.
     pub marks: Option<Vec<Vec<crate::rhyme::Mark>>>,
+    /// Whether most lines of the lyrics in `status` read right to left, so every line sits
+    /// against the right edge; worked out on first display.
+    pub rtl: Option<bool>,
     /// A `.lrc`/`.txt` file the user is choosing to import.
     pub picking: Option<Receiver<String>>,
     /// "Try another source" in flight: the track, and whether it found different lyrics.
@@ -916,6 +919,19 @@ pub enum OtherState {
     NothingElse(String),
 }
 
+/// Whether most of `lines` that have letters hold right-to-left ones.
+pub fn reads_rtl<'a>(lines: impl IntoIterator<Item = &'a str>) -> bool {
+    let (mut rtl, mut ltr) = (0, 0);
+    for line in lines {
+        if crate::rtl::has_rtl(line) {
+            rtl += 1;
+        } else if line.chars().any(char::is_alphabetic) {
+            ltr += 1;
+        }
+    }
+    rtl > ltr
+}
+
 impl Default for Lookup {
     fn default() -> Self {
         let (tx, rx) = mpsc::channel();
@@ -932,6 +948,7 @@ impl Default for Lookup {
             scrolled: None,
             editing: None,
             marks: None,
+            rtl: None,
             picking: None,
             other: mpsc::channel(),
             other_state: OtherState::Idle,
@@ -959,6 +976,7 @@ impl Lookup {
             self.scrolled = None;
             self.editing = None;
             self.marks = None;
+            self.rtl = None;
             self.spawn(ctx, track.clone(), dir.to_path_buf(), online);
         }
         while let Ok((path, result)) = self.other.1.try_recv() {
@@ -968,6 +986,7 @@ impl Lookup {
             self.other_state = match result {
                 Ok(Some((lyrics, origin, link))) => {
                     self.marks = None;
+                    self.rtl = None;
                     self.scrolled = None;
                     self.status = Status::Found(lyrics);
                     self.origin = Some(origin);
@@ -983,6 +1002,7 @@ impl Lookup {
         while let Ok((path, _, answer)) = self.rx.try_recv() {
             if self.track.as_deref() == Some(path.as_path()) {
                 self.marks = None;
+                self.rtl = None;
                 self.status = answer.lyrics.map_or(Status::Missing, Status::Found);
                 self.origin = answer.origin;
                 self.link = answer.link;
@@ -1076,6 +1096,23 @@ mod tests {
                 (2.0, "he gon' die".into())
             ]))
         );
+    }
+
+    #[test]
+    fn a_song_mostly_in_arabic_reads_right_to_left() {
+        let song = [
+            "لما بدا يتثنى",
+            "Lamma Bada مع الصباح",
+            "القمر فوق البحر",
+            "(Yeah)",
+        ];
+        assert!(reads_rtl(song));
+        assert!(!reads_rtl([
+            "Every window turns to gold",
+            "سلام",
+            "Glass and silver"
+        ]));
+        assert!(!reads_rtl(["", "..."]));
     }
 
     #[test]

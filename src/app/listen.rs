@@ -1,6 +1,6 @@
 //! Listening: what has been played and rated, the sleep timer, fades and gapless playback, the
 //! background lyrics jobs, the playback settings and the "Tidy up" page.
-use super::{Action, Skratch, View, display, tidyrow, time};
+use super::{Action, Skratch, View, settings, shown, tidyrow, time};
 use crate::{
     service::Command,
     state::Show,
@@ -12,6 +12,7 @@ use skratch::{
     lyrics::{self, Embedded},
     model::{MetadataEdit, Track},
     player::Loudness,
+    tagparse,
 };
 use std::{
     sync::{
@@ -30,6 +31,8 @@ const PRELOAD_AHEAD: f64 = 20.0;
 
 /// Seconds a song fades for in the "Fade between songs" menu.
 const FADES: [u8; 5] = [0, 2, 4, 6, 10];
+/// What "Fade between songs" does, on hover in the sidebar and written out on the Settings page.
+pub(super) const FADE_HINT: &str = "Each song fades out at its end and the next fades in. It dips and returns rather than overlapping two songs.";
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum Sleep {
@@ -46,6 +49,15 @@ pub struct Tidy {
     groups: usize,
     /// Tracks with unfinished tags and what is wrong with each.
     loose: Vec<(usize, Vec<Problem>)>,
+}
+
+/// One song in the "Clean up titles" preview, with what it is now and what it would become.
+struct TitleRow {
+    id: i64,
+    old: (String, String),
+    /// Artist and title after the cleanup.
+    new: (String, String),
+    ticked: bool,
 }
 
 enum CopyRow {
@@ -89,6 +101,8 @@ pub struct Listen {
     pub tidy: Option<Tidy>,
     tidy_tab: TidyTab,
     tidy_only: Option<Problem>,
+    /// The "Clean up titles" preview, while it is open.
+    titles: Option<Vec<TitleRow>>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -115,6 +129,7 @@ impl Default for Listen {
             tidy: None,
             tidy_tab: TidyTab::Copies,
             tidy_only: None,
+            titles: None,
         }
     }
 }
@@ -313,7 +328,7 @@ impl Skratch {
                 let star = RichText::new("★").size(22.0).color(if on {
                     self.accent
                 } else {
-                    style::CREAM_DIM.gamma_multiply(0.45)
+                    style::cream_dim().gamma_multiply(0.45)
                 });
                 let response = ui
                     .add(egui::Label::new(star).sense(egui::Sense::click()))
@@ -335,7 +350,7 @@ impl Skratch {
                         track.plays,
                         if track.plays == 1 { "" } else { "s" }
                     ))
-                    .color(style::CREAM_DIM),
+                    .color(style::cream_dim()),
                 );
             }
         });
@@ -364,7 +379,7 @@ impl Skratch {
                 RichText::new(format!("Sleep {}", time(left as f64))).color(self.accent)
             }
             Some(Sleep::EndOfSong) => RichText::new("Sleep: song").color(self.accent),
-            None => RichText::new("Sleep").color(style::CREAM),
+            None => RichText::new("Sleep").color(style::cream()),
         };
         egui::containers::menu::MenuButton::new(label).ui(ui, |ui| {
             if ui
@@ -402,38 +417,45 @@ impl Skratch {
 
     /// Sidebar settings for how songs run into each other and how loud they are.
     pub(super) fn playback_settings(&mut self, ui: &mut egui::Ui) {
-        let mut gapless = !self.state.gapless_off;
-        ui.checkbox(&mut gapless, "Gapless playback")
-            .on_hover_text("The next song is lined up ahead of time so albums play without a pause between tracks.");
-        self.state.gapless_off = !gapless;
+        self.check(ui, &settings::GAPLESS);
         ui.horizontal(|ui| {
             ui.label("Fade between songs");
-            egui::ComboBox::from_id_salt("fade-secs")
-                .width(56.0)
-                .selected_text(fade_label(self.state.fade_secs))
-                .show_ui(ui, |ui| {
-                    for seconds in FADES {
-                        ui.selectable_value(&mut self.state.fade_secs, seconds, fade_label(seconds));
-                    }
-                });
+            self.fade_picker(ui);
         })
         .response
-        .on_hover_text("Each song fades out at its end and the next fades in. It dips and returns rather than overlapping two songs.");
-        let before = self.state.loudness;
+        .on_hover_text(FADE_HINT);
         ui.horizontal(|ui| {
             ui.label("Even out loudness");
-            egui::ComboBox::from_id_salt("loudness")
-                .width(72.0)
-                .selected_text(self.state.loudness.label())
-                .show_ui(ui, |ui| {
-                    for mode in Loudness::ALL {
-                        ui.selectable_value(&mut self.state.loudness, mode, mode.label())
-                            .on_hover_text(mode.hint());
-                    }
-                });
+            self.loudness_picker(ui);
         })
         .response
         .on_hover_text(self.state.loudness.hint());
+    }
+
+    /// How long songs fade into each other; shared by the sidebar and the Settings page.
+    pub(super) fn fade_picker(&mut self, ui: &mut egui::Ui) {
+        egui::ComboBox::from_id_salt("fade-secs")
+            .width(56.0)
+            .selected_text(fade_label(self.state.fade_secs))
+            .show_ui(ui, |ui| {
+                for seconds in FADES {
+                    ui.selectable_value(&mut self.state.fade_secs, seconds, fade_label(seconds));
+                }
+            });
+    }
+
+    /// How loudness is evened out; a change goes to the player straight away.
+    pub(super) fn loudness_picker(&mut self, ui: &mut egui::Ui) {
+        let before = self.state.loudness;
+        egui::ComboBox::from_id_salt("loudness")
+            .width(72.0)
+            .selected_text(self.state.loudness.label())
+            .show_ui(ui, |ui| {
+                for mode in Loudness::ALL {
+                    ui.selectable_value(&mut self.state.loudness, mode, mode.label())
+                        .on_hover_text(mode.hint());
+                }
+            });
         if before != self.state.loudness
             && let Some(player) = self.player.as_mut()
             && let Err(error) = player.set_loudness(self.state.loudness)
@@ -581,8 +603,8 @@ impl Skratch {
             let first = &self.tracks[group[0]];
             copies.push(CopyRow::Header(format!(
                 "{} - {}  ({} copies)",
-                display(&first.artist, "Unknown artist"),
-                first.title,
+                shown(&first.artist, "Unknown artist"),
+                shown(&first.title, ""),
                 group.len()
             )));
             copies.extend(group.iter().map(|i| {
@@ -645,7 +667,7 @@ impl Skratch {
             TidyTab::Excluded => "Songs Skratch skips. Their files are still on the disk.",
         };
         ui.add_space(4.0);
-        ui.label(RichText::new(hint).size(12.0).color(style::CREAM_DIM));
+        ui.label(RichText::new(hint).size(12.0).color(style::cream_dim()));
         ui.add_space(4.0);
         match self.listen.tidy_tab {
             TidyTab::Copies => self.copies_page(ui, &tidy),
@@ -689,7 +711,10 @@ impl Skratch {
                             CopyRow::Header(text) => {
                                 ui.add_space(10.0);
                                 ui.label(
-                                    RichText::new(text).strong().size(14.0).color(style::CREAM),
+                                    RichText::new(text)
+                                        .strong()
+                                        .size(14.0)
+                                        .color(style::cream()),
                                 );
                             }
                             CopyRow::Track(i, others) => self.tidy_track(ui, *i, None, others),
@@ -788,6 +813,19 @@ impl Skratch {
                 self.mark_singles(&single);
                 self.selected.clear();
             }
+            let picked: std::collections::HashSet<i64> = working.iter().copied().collect();
+            let titled = rows.iter().any(|(i, found)| {
+                picked.contains(&self.tracks[*i].id)
+                    && (found.contains(&Problem::VideoTitle)
+                        || found.contains(&Problem::NoiseInTitle))
+            });
+            if ui
+                .add_enabled(titled, egui::Button::new("Clean up titles..."))
+                .on_hover_text("For titles taken from a video, like \"Artist - Song (Official Video)\": move the artist into the artist tag and drop clutter and credits. Shows every change first; nothing is written until you press Apply.")
+                .clicked()
+            {
+                self.open_titles(&picked);
+            }
         });
         ui.separator();
         style::scroll().id_salt("tidy-loose").show_rows(
@@ -805,6 +843,132 @@ impl Skratch {
                 }
             },
         );
+    }
+
+    /// Opens the "Clean up titles" preview for these songs, listing those with something to change.
+    fn open_titles(&mut self, ids: &std::collections::HashSet<i64>) {
+        let rows = self
+            .tracks
+            .iter()
+            .filter(|t| ids.contains(&t.id))
+            .filter_map(|t| {
+                let clean = tagparse::clean_video_title(&t.title, &t.artist)?;
+                Some(TitleRow {
+                    id: t.id,
+                    old: (t.artist.clone(), t.title.clone()),
+                    new: (
+                        clean.artist.unwrap_or_else(|| t.artist.clone()),
+                        clean.title.unwrap_or_else(|| t.title.clone()),
+                    ),
+                    ticked: true,
+                })
+            })
+            .collect();
+        self.listen.titles = Some(rows);
+    }
+
+    /// Shows old and new artist and title for each song, each with a tick box, and writes the
+    /// ticked ones on Apply.
+    pub(super) fn titles_window(&mut self, ctx: &egui::Context) {
+        let Some(mut rows) = self.listen.titles.take() else {
+            return;
+        };
+        let accent = self.accent;
+        let (mut open, mut apply, mut cancel) = (true, false, false);
+        egui::Window::new("Clean up titles")
+            .open(&mut open)
+            .default_pos(ctx.content_rect().center() - vec2(420.0, 230.0))
+            .collapsible(false)
+            .default_width(840.0)
+            .show(ctx, |ui| {
+                ui.label(
+                    RichText::new("Artist and title now, and what they become. Untick a song to leave it as it is.")
+                        .size(12.5)
+                        .color(style::cream_dim()),
+                );
+                ui.separator();
+                let cell = |ui: &mut egui::Ui, width: f32, text: RichText| {
+                    ui.allocate_ui_with_layout(
+                        vec2(width, 18.0),
+                        egui::Layout::left_to_right(egui::Align::Center),
+                        |ui| {
+                            ui.set_min_size(vec2(width, 18.0));
+                            ui.add(egui::Label::new(text).truncate());
+                        },
+                    );
+                };
+                // artist and title columns, now on the left and after the cleanup on the right
+                let half = ((ui.available_width() - 70.0) / 2.0).max(160.0);
+                let (artist, title) = (half * 0.38, half * 0.62);
+                ui.horizontal(|ui| {
+                    ui.add_space(26.0);
+                    let head = |text: &str| RichText::new(text).size(12.0).color(style::cream_dim());
+                    cell(ui, artist, head("Artist now"));
+                    cell(ui, title, head("Title now"));
+                    ui.add_space(18.0);
+                    cell(ui, artist, head("Artist"));
+                    cell(ui, title, head("Title"));
+                });
+                style::scroll()
+                    .id_salt("clean-titles")
+                    .max_height(360.0)
+                    .show_rows(ui, 22.0, rows.len(), |ui, range| {
+                        for item in &mut rows[range] {
+                            ui.horizontal(|ui| {
+                                style::checkbox(ui, &mut item.ticked, "");
+                                cell(ui, artist, RichText::new(&item.old.0).weak());
+                                cell(ui, title, RichText::new(&item.old.1).weak());
+                                ui.label("\u{2192}");
+                                let color = if item.ticked { accent } else { style::cream_dim() };
+                                // an artist that stays the same is not news
+                                let same = item.new.0 == item.old.0;
+                                cell(ui, artist, RichText::new(&item.new.0).color(if same { style::cream_dim() } else { color }));
+                                cell(ui, title, RichText::new(&item.new.1).color(color));
+                            });
+                        }
+                    });
+                ui.separator();
+                let ticked = rows.iter().filter(|r| r.ticked).count();
+                ui.label(format!(
+                    "{ticked} of {} songs ticked. Tags are written into the files themselves; filenames stay the same.",
+                    rows.len()
+                ));
+                ui.horizontal(|ui| {
+                    if ui.small_button("Tick all").clicked() {
+                        rows.iter_mut().for_each(|r| r.ticked = true);
+                    }
+                    if ui.small_button("Untick all").clicked() {
+                        rows.iter_mut().for_each(|r| r.ticked = false);
+                    }
+                });
+                ui.horizontal(|ui| {
+                    if ui
+                        .add_enabled(ticked > 0, egui::Button::new(format!("Apply to {ticked} songs")))
+                        .clicked()
+                    {
+                        apply = true;
+                    }
+                    if ui.button("Cancel").clicked() {
+                        cancel = true;
+                    }
+                });
+            });
+        if apply {
+            let edits: Vec<(i64, MetadataEdit)> = rows
+                .iter()
+                .filter(|r| r.ticked)
+                .filter_map(|r| {
+                    let track = self.tracks.iter().find(|t| t.id == r.id)?;
+                    let mut edit = MetadataEdit::from(track);
+                    (edit.artist, edit.title) = r.new.clone();
+                    Some((r.id, edit))
+                })
+                .collect();
+            self.command(Command::EditMany(edits));
+            self.selected.clear();
+        } else if open && !cancel {
+            self.listen.titles = Some(rows);
+        }
     }
 
     /// Writes "Singles" as the album of these songs.
@@ -873,7 +1037,7 @@ impl Skratch {
                             ui.add(
                                 egui::Label::new(
                                     RichText::new(path.display().to_string())
-                                        .color(style::CREAM_DIM),
+                                        .color(style::cream_dim()),
                                 )
                                 .truncate(),
                             );
@@ -920,7 +1084,7 @@ impl Skratch {
                     if picking {
                         ui.vertical(|ui| {
                             ui.add_space(22.0);
-                            if ui.checkbox(&mut ticked, "").clicked() {
+                            if style::checkbox(ui, &mut ticked, "").clicked() {
                                 toggled = Some((ticked, ui.input(|i| i.modifiers.shift)));
                             }
                         });
@@ -939,7 +1103,7 @@ impl Skratch {
                             ),
                             None => ui.add(
                                 egui::Label::new(
-                                    RichText::new(place).size(12.0).color(style::CREAM_DIM),
+                                    RichText::new(place).size(12.0).color(style::cream_dim()),
                                 )
                                 .truncate(),
                             ),

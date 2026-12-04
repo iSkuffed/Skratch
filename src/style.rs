@@ -1,6 +1,7 @@
-//! Skratch's look: warm near-black, cream text, one accent that follows the playing cover.
-//! Everything is painted with egui primitives; the only bundled assets are the logo and two
-//! typefaces (DM Sans and DM Serif Display, SIL Open Font Licence in `assets/fonts`).
+//! Skratch's look. The colours, shapes and fonts come from the theme in use (see `theme`);
+//! Skratch Classic is warm near-black, cream text, one accent that follows the playing cover.
+//! Everything is painted with egui primitives; the only bundled assets are the logo and the
+//! typefaces (DM Sans, DM Serif Display and Inter, SIL Open Font Licence in `assets/fonts`).
 use eframe::egui::{
     self, Align, Align2, Color32, ColorImage, Context, CornerRadius, CursorIcon, FontId, Mesh,
     Painter, PointerButton, Pos2, Rect, Response, Sense, Shape, Stroke, TextureId, Ui, Vec2,
@@ -11,18 +12,56 @@ use std::{
     hash::{DefaultHasher, Hash, Hasher},
 };
 
-pub const BG: Color32 = Color32::from_rgb(14, 12, 11);
-pub const TITLE: Color32 = Color32::from_rgb(19, 16, 15);
-pub const SIDEBAR: Color32 = Color32::from_rgb(17, 14, 13);
-pub const PANEL: Color32 = Color32::from_rgb(25, 21, 19);
-pub const BAR: Color32 = Color32::from_rgb(21, 18, 17);
-pub const RAISED: Color32 = Color32::from_rgb(42, 36, 32);
-pub const EDGE: Color32 = Color32::from_rgb(60, 51, 46);
-pub const CREAM: Color32 = Color32::from_rgb(241, 231, 214);
-pub const CREAM_DIM: Color32 = Color32::from_rgb(150, 139, 126);
-pub const ACCENT: Color32 = Color32::from_rgb(240, 150, 78);
-pub const RADIUS: u8 = 12;
 pub const HOME_URL: &str = "https://github.com/iSkuffed";
+
+pub use crate::theme::current as theme;
+
+// The theme's colours by the names the code has always used for them.
+pub fn bg() -> Color32 {
+    theme().colors.background.0
+}
+pub fn title() -> Color32 {
+    theme().colors.title_bar.0
+}
+pub fn sidebar() -> Color32 {
+    theme().colors.sidebar.0
+}
+pub fn panel() -> Color32 {
+    theme().colors.panel.0
+}
+pub fn bar() -> Color32 {
+    theme().colors.player_bar.0
+}
+pub fn raised() -> Color32 {
+    theme().colors.raised.0
+}
+pub fn edge() -> Color32 {
+    theme().colors.edge.0
+}
+pub fn cream() -> Color32 {
+    theme().colors.text.0
+}
+pub fn cream_dim() -> Color32 {
+    theme().colors.text_dim.0
+}
+pub fn accent() -> Color32 {
+    theme().colors.accent.0
+}
+
+/// Opens a link or a folder the desktop's own way: the default browser or file manager.
+pub fn open_external(target: &std::ffi::OsStr) {
+    let mut open = if cfg!(windows) {
+        let mut open = std::process::Command::new("rundll32");
+        open.arg("url.dll,FileProtocolHandler").arg(target);
+        open
+    } else {
+        let mut open = std::process::Command::new("xdg-open");
+        open.arg(target);
+        open
+    };
+    skratch::tools::hide_window(&mut open);
+    let _ = open.spawn();
+}
 
 fn stroke(width: f32, color: Color32) -> Stroke {
     Stroke::new(width, color)
@@ -43,93 +82,182 @@ pub fn display(size: f32) -> FontId {
     FontId::new(size, egui::FontFamily::Name("display".into()))
 }
 
-/// A font on this system that covers Japanese, Korean and Chinese, which the bundled faces
-/// and egui's own lack; titles in those scripts would show as empty boxes without it.
-fn cjk_fallback() -> Option<egui::FontData> {
-    let found = (!cfg!(windows))
-        .then(|| {
-            std::process::Command::new("fc-match")
-                .args(["-f", "%{file}|%{index}", "sans-serif:lang=ja"])
-                .output()
-                .ok()
-        })
-        .flatten()
-        .and_then(|out| String::from_utf8(out.stdout).ok())
-        .and_then(|text| {
-            let (file, index) = text.split_once('|')?;
-            // the high 16 bits pick a named instance of a variable font; the face is the low ones
-            let index: u32 = index.trim().parse().unwrap_or(0);
-            Some((file.to_string(), index & 0xffff))
-        });
-    let (file, index) = found.or_else(|| {
-        [
-            "/usr/share/fonts/google-noto-sans-cjk-fonts/NotoSansCJK-Regular.ttc",
-            "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
-            "/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc",
-            "C:\\Windows\\Fonts\\YuGothR.ttc",
-            "C:\\Windows\\Fonts\\msgothic.ttc",
-            "C:\\Windows\\Fonts\\msyh.ttc",
-            "/System/Library/Fonts/Hiragino Sans GB.ttc",
-        ]
-        .iter()
-        .find(|path| std::path::Path::new(path).exists())
-        .map(|path| (path.to_string(), 0))
-    })?;
-    let bytes = std::fs::read(file).ok()?;
-    // a font egui cannot read would stop the app at startup, so check it first
-    ab_glyph::FontRef::try_from_slice_and_index(&bytes, index).ok()?;
-    let mut data = egui::FontData::from_owned(bytes);
-    data.index = index;
-    Some(data)
+/// Fonts on this system for scripts the bundled faces and egui's own lack: Arabic, Hebrew, then
+/// Japanese, Korean and Chinese. Titles in those scripts would show as empty boxes without them.
+/// One face can cover several scripts, so each is loaded once.
+fn script_fallbacks() -> Vec<egui::FontData> {
+    use ab_glyph::Font;
+    // the language fontconfig is asked about, a letter the face must have, and known places
+    const SCRIPTS: [(&str, char, &[&str]); 3] = [
+        (
+            "ar",
+            '\u{FEFB}', // lam-alef, from the presentation forms the reshaped text uses
+            &[
+                "/usr/share/fonts/google-noto-vf/NotoSansArabic[wght].ttf",
+                "/usr/share/fonts/truetype/noto/NotoSansArabic-Regular.ttf",
+                "/usr/share/fonts/noto/NotoSansArabic-Regular.ttf",
+                "/usr/share/fonts/dejavu-sans-fonts/DejaVuSans.ttf",
+                "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+                "C:\\Windows\\Fonts\\segoeui.ttf",
+                "C:\\Windows\\Fonts\\arial.ttf",
+                "C:\\Windows\\Fonts\\tahoma.ttf",
+            ],
+        ),
+        (
+            "he",
+            'א',
+            &[
+                "/usr/share/fonts/dejavu-sans-fonts/DejaVuSans.ttf",
+                "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+                "C:\\Windows\\Fonts\\segoeui.ttf",
+                "C:\\Windows\\Fonts\\arial.ttf",
+                "C:\\Windows\\Fonts\\tahoma.ttf",
+            ],
+        ),
+        (
+            "ja",
+            'あ',
+            &[
+                "/usr/share/fonts/google-noto-sans-cjk-fonts/NotoSansCJK-Regular.ttc",
+                "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+                "/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc",
+                "C:\\Windows\\Fonts\\YuGothR.ttc",
+                "C:\\Windows\\Fonts\\msgothic.ttc",
+                "C:\\Windows\\Fonts\\msyh.ttc",
+                "/System/Library/Fonts/Hiragino Sans GB.ttc",
+            ],
+        ),
+    ];
+    let fc_match = |lang: &str| {
+        if cfg!(windows) {
+            return None;
+        }
+        let out = std::process::Command::new("fc-match")
+            .args(["-f", "%{file}|%{index}", &format!("sans-serif:lang={lang}")])
+            .output()
+            .ok()?;
+        let text = String::from_utf8(out.stdout).ok()?;
+        let (file, index) = text.split_once('|')?;
+        // the high 16 bits pick a named instance of a variable font; the face is the low ones
+        let index: u32 = index.trim().parse().unwrap_or(0);
+        Some((file.to_string(), index & 0xffff))
+    };
+    let mut added = Vec::new();
+    let mut fonts = Vec::new();
+    for (lang, letter, paths) in SCRIPTS {
+        let known = paths.iter().map(|path| (path.to_string(), 0));
+        for (file, index) in fc_match(lang).into_iter().chain(known) {
+            let Ok(bytes) = std::fs::read(&file) else {
+                continue;
+            };
+            // a font egui cannot read would stop the app at startup, so check it first
+            let covers = ab_glyph::FontRef::try_from_slice_and_index(&bytes, index)
+                .is_ok_and(|font| font.glyph_id(letter).0 != 0);
+            if covers && added.contains(&(file.clone(), index)) {
+                break;
+            }
+            if covers {
+                let mut data = egui::FontData::from_owned(bytes);
+                data.index = index;
+                fonts.push(data);
+                added.push((file, index));
+                break;
+            }
+        }
+    }
+    fonts
 }
 
-/// Installs the typefaces. `custom` puts DM Sans (body) and DM Serif Display (headings) first;
-/// either way a system CJK font is added as a last resort.
-pub fn fonts(ctx: &Context, custom: bool) {
+/// A bundled typeface by the name themes use for it.
+fn bundled_font(name: &str) -> Option<&'static [u8]> {
+    Some(match name {
+        "dm-sans" => include_bytes!("../assets/fonts/DMSans.ttf"),
+        "dm-serif" => include_bytes!("../assets/fonts/DMSerifDisplay-Regular.ttf"),
+        "inter" => include_bytes!("../assets/fonts/Inter-Regular.ttf"),
+        "inter-semibold" => include_bytes!("../assets/fonts/Inter-SemiBold.ttf"),
+        _ => return None,
+    })
+}
+
+/// A theme's font: bundled, or a file. `None` means egui's own face.
+fn theme_font(theme: &crate::theme::Theme, name: &str) -> Result<Option<egui::FontData>, String> {
+    if name.is_empty() || name == "egui" {
+        return Ok(None);
+    }
+    if let Some(bytes) = bundled_font(name) {
+        return Ok(Some(egui::FontData::from_static(bytes)));
+    }
+    let path = theme.path(name);
+    let bytes = std::fs::read(&path).map_err(|e| format!("font {}: {e}", path.display()))?;
+    // a font egui cannot read would stop the app, so check it first
+    ab_glyph::FontRef::try_from_slice(&bytes)
+        .map_err(|_| format!("{} is not a font Skratch can read", path.display()))?;
+    Ok(Some(egui::FontData::from_owned(bytes)))
+}
+
+/// Installs the typefaces. `custom` puts the theme's body and display faces first (DM Sans and
+/// DM Serif Display in the classic theme); either way system fonts for Arabic, Hebrew and CJK
+/// are added as a last resort. Returns what went wrong with fonts the theme names, if anything.
+pub fn fonts(ctx: &Context, custom: bool) -> Vec<String> {
     use egui::FontFamily::{Monospace, Name, Proportional};
+    let theme = theme();
     let mut fonts = egui::FontDefinitions::default();
+    let mut errors = Vec::new();
     let mut display = fonts.families[&Proportional].clone();
     if custom {
-        fonts.font_data.insert(
-            "dm-sans".into(),
-            egui::FontData::from_static(include_bytes!("../assets/fonts/DMSans.ttf")).into(),
-        );
-        fonts.font_data.insert(
-            "dm-serif".into(),
-            egui::FontData::from_static(include_bytes!(
-                "../assets/fonts/DMSerifDisplay-Regular.ttf"
-            ))
-            .into(),
-        );
-        if let Some(body) = fonts.families.get_mut(&Proportional) {
-            body.insert(0, "dm-sans".into());
+        let mut load = |key: &str, name: &str| match theme_font(&theme, name) {
+            Ok(Some(data)) => {
+                fonts.font_data.insert(key.into(), data.into());
+                Some(key.to_string())
+            }
+            Ok(None) => None,
+            Err(e) => {
+                errors.push(e);
+                None
+            }
+        };
+        let body = load("body", &theme.fonts.body);
+        let heading = load("display", &theme.fonts.display);
+        if let (Some(body), Some(list)) = (body, fonts.families.get_mut(&Proportional)) {
+            list.insert(0, body);
         }
         display = fonts.families[&Proportional].clone();
-        display.insert(0, "dm-serif".into());
+        if let Some(heading) = heading {
+            display.insert(0, heading);
+        }
     }
     fonts.families.insert(Name("display".into()), display);
-    if let Some(data) = cjk_fallback() {
-        fonts.font_data.insert("cjk".into(), data.into());
+    for (n, data) in script_fallbacks().into_iter().enumerate() {
+        let key = format!("script-{n}");
+        fonts.font_data.insert(key.clone(), data.into());
         for family in [Proportional, Monospace, Name("display".into())] {
             if let Some(list) = fonts.families.get_mut(&family) {
-                list.push("cjk".into());
+                list.push(key.clone());
             }
         }
     }
     ctx.set_fonts(fonts);
+    errors
 }
 
 /// `base` with a little of `accent` mixed in, so panels drift towards the cover's colour.
+/// A see-through `base` stays exactly as see-through.
 pub fn tint(base: Color32, accent: Color32, amount: f32) -> Color32 {
-    base.lerp_to_gamma(accent, amount)
+    let [r, g, b, a] = base.to_srgba_unmultiplied();
+    let mixed = Color32::from_rgb(r, g, b).lerp_to_gamma(accent, amount);
+    Color32::from_rgba_unmultiplied(mixed.r(), mixed.g(), mixed.b(), a)
 }
 
 /// A soft wash of `accent` fading out downwards from the top of `ui`'s area.
 pub fn wash(ui: &Ui, accent: Color32) {
+    let strength = theme().effects.wash;
+    if strength <= 0.0 {
+        return;
+    }
     let area = ui.max_rect();
     let bottom = area.top() + 280.0;
     let mut mesh = egui::Mesh::default();
-    for (y, alpha) in [(area.top(), 0.10), (bottom, 0.0)] {
+    for (y, alpha) in [(area.top(), strength), (bottom, 0.0)] {
         for x in [area.left(), area.right()] {
             mesh.colored_vertex(Pos2::new(x, y), accent.gamma_multiply(alpha));
         }
@@ -141,25 +269,34 @@ pub fn wash(ui: &Ui, accent: Color32) {
 
 /// A soft shadow under `rect`, drawn before whatever sits on it.
 pub fn shadow(p: &Painter, rect: Rect, radius: f32) {
+    let alpha = shadow_alpha(14);
     for i in 1..=5 {
         let grow = i as f32 * 2.2;
         p.rect_filled(
             rect.expand(grow)
                 .translate(Vec2::new(0.0, 2.0 + grow * 0.6)),
             radius + grow,
-            Color32::from_black_alpha(14),
+            Color32::from_black_alpha(alpha),
         );
     }
 }
 
+/// A shadow layer's opacity, scaled by the theme's shadow strength.
+fn shadow_alpha(classic: u8) -> u8 {
+    (f32::from(classic) * theme().effects.shadows)
+        .round()
+        .clamp(0.0, 255.0) as u8
+}
+
 /// A round shadow under a record.
 pub fn shadow_disc(p: &Painter, c: Pos2, r: f32) {
+    let alpha = shadow_alpha(16);
     for i in 1..=5 {
         let grow = i as f32 * 0.04 * r;
         p.circle_filled(
             c + Vec2::new(0.0, r * 0.05 + grow * 0.5),
             r + grow,
-            Color32::from_black_alpha(16),
+            Color32::from_black_alpha(alpha),
         );
     }
 }
@@ -187,50 +324,62 @@ pub fn grain_texture(ctx: &Context) -> egui::TextureHandle {
     ctx.load_texture("grain", image, options)
 }
 
+/// Film grain over `rect`, as strong as the theme says.
 pub fn grain(p: &Painter, rect: Rect, texture: &egui::TextureHandle) {
+    let alpha = (theme().effects.grain * 255.0).round().clamp(0.0, 255.0) as u8;
+    if alpha == 0 {
+        return;
+    }
     let mut mesh = egui::Mesh::with_texture(texture.id());
     let uv = Rect::from_min_size(Pos2::ZERO, rect.size() / texture.size_vec2());
-    mesh.add_rect_with_uv(rect, uv, Color32::from_white_alpha(7));
+    mesh.add_rect_with_uv(rect, uv, Color32::from_white_alpha(alpha));
     p.add(egui::Shape::mesh(mesh));
 }
 
 pub fn apply(ctx: &Context, accent: Color32, panel: Color32) {
+    let theme = theme();
+    let (c, shape) = (&theme.colors, &theme.shape);
     let mut style = (*ctx.style()).clone();
     let v = &mut style.visuals;
-    *v = egui::Visuals::dark();
+    *v = match theme.base {
+        crate::theme::Base::Dark => egui::Visuals::dark(),
+        crate::theme::Base::Light => egui::Visuals::light(),
+    };
     v.panel_fill = panel;
-    v.window_fill = PANEL;
-    v.window_stroke = stroke(1.0, EDGE);
-    v.window_corner_radius = CornerRadius::same(10);
-    v.extreme_bg_color = BG;
-    v.faint_bg_color = TITLE;
+    v.window_fill = c.popup.0;
+    v.window_stroke = stroke(1.0, c.edge.0);
+    v.window_corner_radius = CornerRadius::same(shape.popup_radius);
+    v.menu_corner_radius = CornerRadius::same(shape.menu_radius);
+    v.extreme_bg_color = c.field.0;
+    v.faint_bg_color = c.title_bar.0;
     v.hyperlink_color = accent;
     v.selection.bg_fill = accent.gamma_multiply(0.45);
-    v.selection.stroke = stroke(1.0, CREAM);
+    v.selection.stroke = stroke(1.0, c.text.0);
     let w = &mut v.widgets;
-    w.noninteractive.fg_stroke = stroke(1.0, Color32::from_rgb(222, 212, 196));
-    w.noninteractive.bg_stroke = stroke(1.0, Color32::from_rgb(46, 39, 35));
+    w.noninteractive.fg_stroke = stroke(1.0, c.label.0);
+    w.noninteractive.bg_stroke = stroke(1.0, c.separator.0);
     for state in [&mut w.inactive, &mut w.hovered, &mut w.active, &mut w.open] {
-        state.corner_radius = CornerRadius::same(7);
+        state.corner_radius = CornerRadius::same(shape.widget_radius);
     }
-    w.noninteractive.corner_radius = CornerRadius::same(7);
-    w.inactive.weak_bg_fill = RAISED;
-    w.inactive.bg_fill = RAISED;
+    w.noninteractive.corner_radius = CornerRadius::same(shape.widget_radius);
+    w.inactive.weak_bg_fill = c.raised.0;
+    w.inactive.bg_fill = c.raised.0;
     w.inactive.bg_stroke = Stroke::NONE;
-    w.inactive.fg_stroke = stroke(1.0, CREAM);
-    w.hovered.weak_bg_fill = Color32::from_rgb(60, 51, 45);
-    w.hovered.bg_fill = Color32::from_rgb(60, 51, 45);
+    w.inactive.fg_stroke = stroke(1.0, c.text.0);
+    w.hovered.weak_bg_fill = c.raised_hover.0;
+    w.hovered.bg_fill = c.raised_hover.0;
     w.hovered.bg_stroke = stroke(1.0, accent.gamma_multiply(0.6));
-    w.hovered.fg_stroke = stroke(1.5, Color32::WHITE);
+    w.hovered.fg_stroke = stroke(1.5, c.text_hover.0);
     w.active.weak_bg_fill = accent.gamma_multiply(0.7);
     w.active.bg_fill = accent;
     w.active.bg_stroke = Stroke::NONE;
-    w.active.fg_stroke = stroke(1.5, Color32::WHITE);
+    w.active.fg_stroke = stroke(1.5, c.text_hover.0);
     w.open.weak_bg_fill = w.hovered.weak_bg_fill;
-    style.spacing.item_spacing = egui::vec2(8.0, 7.0);
+    style.spacing.item_spacing = shape.item_spacing.into();
+    style.spacing.button_padding = shape.button_padding.into();
     style
         .text_styles
-        .insert(egui::TextStyle::Heading, display(26.0));
+        .insert(egui::TextStyle::Heading, display(theme.fonts.heading_size));
     ctx.set_style(style);
 }
 
@@ -260,12 +409,12 @@ pub fn dominant(image: &ColorImage) -> Color32 {
         weight += w;
     }
     if weight <= 0.0 {
-        return ACCENT;
+        return accent();
     }
     let [r, g, b] = sum.map(|c| (c / weight) as u8);
     let mut hsv = Hsva::from(Color32::from_rgb(r, g, b));
     if hsv.s < 0.15 {
-        return ACCENT; // a grey cover has no hue worth following
+        return accent(); // a grey cover has no hue worth following
     }
     hsv.s = hsv.s.clamp(0.45, 0.85);
     hsv.v = hsv.v.clamp(0.78, 0.95);
@@ -311,7 +460,7 @@ pub fn record_fading(
     label: Color32,
     angle: f32,
 ) {
-    p.circle_filled(c, r, Color32::from_rgb(9, 8, 7));
+    p.circle_filled(c, r, theme().turntable.record.0);
     p.circle_stroke(c, r, stroke(1.0, Color32::from_white_alpha(38)));
     for k in 0..14 {
         let ring = r * (0.44 + 0.55 * k as f32 / 13.0);
@@ -343,14 +492,14 @@ pub fn record_fading(
         Some(id) => label_art(id, 1.0),
         None => {
             p.circle_filled(c, lr, label);
-            p.circle_filled(c + lr * 0.68 * Vec2::angled(angle), lr * 0.09, BG);
+            p.circle_filled(c + lr * 0.68 * Vec2::angled(angle), lr * 0.09, bg());
         }
     }
     if let Some((id, alpha)) = fading {
         label_art(id, alpha);
     }
     p.circle_stroke(c, lr, stroke(1.0, Color32::from_black_alpha(160)));
-    p.circle_filled(c, r * 0.045, BG);
+    p.circle_filled(c, r * 0.045, bg());
     for start in [-0.9_f32, 2.25] {
         let mut pts = vec![c];
         pts.extend((0..=8).map(|i| c + r * Vec2::angled(start + 0.55 * i as f32 / 8.0)));
@@ -369,12 +518,28 @@ pub fn record_fading(
 pub fn tonearm(p: &Painter, pivot: Pos2, lowered: f32, progress: f32, accent: Color32, scale: f32) {
     let angle = (95.0 + 30.0 * lowered + 8.0 * progress * lowered.clamp(0.0, 1.0)).to_radians();
     let head = pivot + 100.0 * scale * Vec2::angled(angle);
-    p.line_segment(
-        [pivot, head],
-        stroke(3.0 * scale, Color32::from_rgb(120, 109, 98)),
-    );
-    p.circle_filled(pivot, 8.0 * scale, RAISED);
-    p.circle_stroke(pivot, 8.0 * scale, stroke(1.0, EDGE));
+    let turntable = &theme().turntable;
+    let arm = turntable.arm.0;
+    p.line_segment([pivot, head], stroke(3.0 * scale, arm));
+    if turntable.arm_style == crate::theme::ArmStyle::Metal {
+        // steel: a lighter cap on the pivot, the head the arm's own colour with a dark edge
+        p.circle_filled(pivot, 8.0 * scale, arm.lerp_to_gamma(Color32::BLACK, 0.3));
+        p.circle_filled(pivot, 5.0 * scale, arm);
+        p.circle_stroke(
+            pivot,
+            8.0 * scale,
+            stroke(1.0, Color32::from_white_alpha(90)),
+        );
+        p.circle_filled(head, 4.5 * scale, arm);
+        p.circle_stroke(
+            head,
+            4.5 * scale,
+            stroke(1.0, Color32::from_black_alpha(90)),
+        );
+        return;
+    }
+    p.circle_filled(pivot, 8.0 * scale, raised());
+    p.circle_stroke(pivot, 8.0 * scale, stroke(1.0, edge()));
     p.circle_filled(head, 4.5 * scale, accent);
 }
 
@@ -401,16 +566,16 @@ pub fn icon_button(
     let p = ui.painter();
     let (c, u) = (rect.center(), size * 0.24);
     let fg = match (fill, on) {
-        (Some(_), _) => BG,
-        (None, true) => CREAM,
-        (None, false) => EDGE,
+        (Some(_), _) => bg(),
+        (None, true) => cream(),
+        (None, false) => edge(),
     };
     match fill {
         Some(a) => {
             p.circle_filled(c, size / 2.0, if hot { a.gamma_multiply(1.12) } else { a });
         }
         None if hot => {
-            p.circle_filled(c, size / 2.0, RAISED);
+            p.circle_filled(c, size / 2.0, raised());
         }
         None => {}
     }
@@ -485,9 +650,9 @@ pub fn toggle_button(ui: &mut Ui, toggle: Toggle, size: f32, active: Option<Colo
     let p = ui.painter();
     let (c, u) = (rect.center(), size * 0.24);
     if response.hovered() {
-        p.circle_filled(c, size / 2.0, RAISED);
+        p.circle_filled(c, size / 2.0, raised());
     }
-    let fg = active.unwrap_or(CREAM_DIM);
+    let fg = active.unwrap_or(cream_dim());
     let stroke = Stroke::new(1.8_f32, fg);
     let at = |x: f32, y: f32| Pos2::new(c.x + x * u, c.y + y * u);
     let line = |points: &[(f32, f32)]| {
@@ -632,12 +797,12 @@ pub fn groove_seek(
                 stroke(1.0, Color32::from_white_alpha(120)),
             );
             let text = crate::app::time(f64::from(h) * duration);
-            let label = p.layout_no_wrap(text, FontId::proportional(12.0), CREAM);
+            let label = p.layout_no_wrap(text, FontId::proportional(12.0), cream());
             let size = label.size() + Vec2::new(12.0, 6.0);
             let lx = hx.clamp(rect.left() + size.x / 2.0, rect.right() - size.x / 2.0);
             let tag = Rect::from_center_size(Pos2::new(lx, rect.top() - size.y / 2.0 - 2.0), size);
-            p.rect_filled(tag, 5.0, RAISED);
-            p.galley(tag.center() - label.size() / 2.0, label, CREAM);
+            p.rect_filled(tag, 5.0, raised());
+            p.galley(tag.center() - label.size() / 2.0, label, cream());
         }
     }
     let to = response.interact_pointer_pos().and_then(|pos| {
@@ -665,6 +830,8 @@ fn wicka(t: f32) -> f32 {
 
 fn wordmark(p: &Painter, left_center: Pos2, accent: Color32, scratch: Option<f32>) {
     let t = scratch.map(|t| t.clamp(0.0, 1.0));
+    // the cuts are the title bar's colour; over a see-through bar, the background's
+    let cut = if title().a() == 255 { title() } else { bg() };
     // the word shakes with the record and flashes white as the needle goes through
     let shake = t.map_or(0.0, |t| wicka(t) * 3.5);
     let flash = t.map_or(0.0, |t| (1.0 - t).powi(2) * 0.6);
@@ -684,7 +851,7 @@ fn wordmark(p: &Painter, left_center: Pos2, accent: Color32, scratch: Option<f32
             }
             let a = Pos2::new(rect.left() + rect.width() * from, rect.bottom() + 4.0);
             let b = a + Vec2::new(rect.width() * 0.07, -rect.height() - 8.0);
-            p.line_segment([a, b], stroke(1.6, TITLE.gamma_multiply(fade)));
+            p.line_segment([a, b], stroke(1.6, cut.gamma_multiply(fade)));
             p.line_segment(
                 [a + Vec2::new(1.5, 0.0), b + Vec2::new(1.5, 0.0)],
                 stroke(0.8, Color32::WHITE.gamma_multiply(fade * 0.8)),
@@ -707,24 +874,27 @@ fn wordmark(p: &Painter, left_center: Pos2, accent: Color32, scratch: Option<f32
             Pos2::new(rect.left() + rect.width() * from, rect.bottom() + 3.0),
             Pos2::new(rect.left() + rect.width() * to, rect.top() - 3.0),
         );
-        p.line_segment([a, b], stroke(2.0, TITLE));
+        p.line_segment([a, b], stroke(2.0, cut));
         p.line_segment(
             [a + Vec2::new(2.0, 0.0), b + Vec2::new(2.0, 0.0)],
-            stroke(0.8, CREAM.gamma_multiply(0.5)),
+            stroke(0.8, cream().gamma_multiply(0.5)),
         );
     }
 }
 
-/// The window's own title bar: drag to move, double-click to maximise, and the three buttons.
+/// The window's own title bar: drag to move, double-click to maximise, the three window
+/// buttons and a gear for the Settings page. Returns whether the gear was clicked.
 ///
-/// `scratch` is how far (0 to 1) the logo's scratch show has got, if one is running.
+/// `scratch` is how far (0 to 1) the logo's scratch show has got, if one is running;
+/// `settings_open` lights the gear while the Settings page is showing.
 pub fn title_bar(
     ui: &mut Ui,
     logo: &egui::TextureHandle,
     accent: Color32,
     now: &str,
     scratch: Option<f32>,
-) {
+    settings_open: bool,
+) -> bool {
     let ctx = ui.ctx().clone();
     let rect = ui.max_rect();
     let maximized = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
@@ -740,14 +910,20 @@ pub fn title_bar(
         ctx.send_viewport_cmd(ViewportCommand::Maximized(!maximized));
     }
     let p = ui.painter().clone();
+    let buttons = WindowButtons::new(rect);
     let mark = Rect::from_center_size(
-        Pos2::new(rect.left() + 32.0, rect.center().y),
+        Pos2::new(rect.left() + 32.0 + buttons.lead(), rect.center().y),
         logo.size_vec2() * (30.0 / logo.size_vec2().y),
     );
     // the mark rocks like a record under a hand
     let angle = scratch.map_or(0.0, |t| wicka(t.clamp(0.0, 1.0)) * 0.5);
+    // the logo takes the accent, or the text colour in themes that keep the accent for controls
+    let ink = match theme().layout.logo_tint {
+        crate::theme::Tint::Accent => accent,
+        crate::theme::Tint::Text => cream(),
+    };
     egui::Image::new(logo)
-        .tint(accent)
+        .tint(ink)
         .rotate(angle, Vec2::splat(0.5))
         .paint_at(ui, mark);
     let link = ui
@@ -755,23 +931,12 @@ pub fn title_bar(
         .on_hover_cursor(CursorIcon::PointingHand)
         .on_hover_text(HOME_URL);
     if link.clicked() {
-        // the desktop's own way of opening a link in the default browser
-        let mut open = if cfg!(windows) {
-            let mut open = std::process::Command::new("rundll32");
-            open.args(["url.dll,FileProtocolHandler", HOME_URL]);
-            open
-        } else {
-            let mut open = std::process::Command::new("xdg-open");
-            open.arg(HOME_URL);
-            open
-        };
-        skratch::tools::hide_window(&mut open);
-        let _ = open.spawn();
+        open_external(HOME_URL.as_ref());
     }
     wordmark(
         &p,
         Pos2::new(mark.right() + 12.0, rect.center().y),
-        accent,
+        ink,
         scratch,
     );
     if !now.is_empty() {
@@ -780,60 +945,167 @@ pub fn title_bar(
             Align2::CENTER_CENTER,
             now,
             FontId::proportional(13.0),
-            CREAM_DIM,
+            cream_dim(),
         );
     }
-    let mut x = rect.right() - 16.0;
+    window_buttons(ui, &buttons, maximized);
+    // the Settings gear sits beside the window buttons, a little apart so it is not taken
+    // for a fourth one; when the buttons are on the left it takes the right-hand corner
+    let c = if buttons.left {
+        Pos2::new(rect.right() - 28.0, buttons.y)
+    } else {
+        let from_edge = buttons.inset + 3.0 * buttons.step + 10.0;
+        Pos2::new(buttons.edge - from_edge, buttons.y)
+    };
+    let response = ui
+        .interact(
+            Rect::from_center_size(c, Vec2::splat(28.0)),
+            ui.id().with("settings"),
+            Sense::click(),
+        )
+        .on_hover_cursor(CursorIcon::PointingHand);
+    if response.hovered() {
+        p.circle_filled(c, 14.0, raised());
+    }
+    gear(&p, c, 7.5, if settings_open { accent } else { cream() });
+    response.on_hover_text("Settings").clicked()
+}
+
+/// Close, maximise and minimise, as plain line icons or as the red, yellow and green dots.
+fn window_buttons(ui: &Ui, at: &WindowButtons, maximized: bool) {
+    let ctx = ui.ctx();
+    let p = ui.painter();
+    let hit = |kind: usize| {
+        ui.interact(
+            Rect::from_center_size(at.centre(kind), Vec2::splat(at.hit)),
+            ui.id().with(("window", kind)),
+            Sense::click(),
+        )
+        .on_hover_cursor(CursorIcon::PointingHand)
+    };
+    // the dots show their symbols together while the pointer is over any of them
+    let group = Rect::from_two_pos(at.centre(0), at.centre(2)).expand(at.hit / 2.0);
+    let near = ui.rect_contains_pointer(group);
     for kind in 0..3 {
-        let c = Pos2::new(x - 12.0, rect.center().y);
-        x -= 34.0;
-        let response = ui
-            .interact(
-                Rect::from_center_size(c, Vec2::splat(28.0)),
-                ui.id().with(("window", kind)),
-                Sense::click(),
-            )
-            .on_hover_cursor(CursorIcon::PointingHand);
-        if response.hovered() {
-            let hot = if kind == 0 {
-                Color32::from_rgb(190, 66, 56)
-            } else {
-                RAISED
-            };
-            p.circle_filled(c, 14.0, hot);
+        let response = hit(kind);
+        let c = at.centre(kind);
+        let d = if at.lights { 3.0 } else { 5.0 };
+        let ink = if at.lights {
+            p.circle_filled(
+                c,
+                6.0,
+                [rgb(255, 95, 87), rgb(40, 200, 64), rgb(254, 188, 46)][kind],
+            );
+            p.circle_stroke(c, 6.0, stroke(0.5, Color32::from_black_alpha(40)));
+            near.then(|| stroke(1.2, Color32::from_black_alpha(150)))
+        } else {
+            if response.hovered() {
+                let hot = if kind == 0 {
+                    theme().colors.close_hover.0
+                } else {
+                    raised()
+                };
+                p.circle_filled(c, 14.0, hot);
+            }
+            Some(stroke(1.6, cream()))
+        };
+        if let Some(stroke) = ink {
+            match kind {
+                0 => {
+                    p.line_segment([c + Vec2::new(-d, -d), c + Vec2::new(d, d)], stroke);
+                    p.line_segment([c + Vec2::new(-d, d), c + Vec2::new(d, -d)], stroke);
+                }
+                1 if at.lights => {
+                    p.line_segment([c + Vec2::new(-d, 0.0), c + Vec2::new(d, 0.0)], stroke);
+                    p.line_segment([c + Vec2::new(0.0, -d), c + Vec2::new(0.0, d)], stroke);
+                }
+                1 => {
+                    p.rect_stroke(
+                        Rect::from_center_size(c, Vec2::splat(d * 2.0)),
+                        2.0,
+                        stroke,
+                        egui::StrokeKind::Middle,
+                    );
+                }
+                _ => {
+                    let y = if at.lights { 0.0 } else { d - 1.0 };
+                    p.line_segment([c + Vec2::new(-d, y), c + Vec2::new(d, y)], stroke);
+                }
+            }
         }
-        let stroke = stroke(1.6, CREAM);
-        let d = 5.0;
-        match kind {
-            0 => {
-                p.line_segment([c + Vec2::new(-d, -d), c + Vec2::new(d, d)], stroke);
-                p.line_segment([c + Vec2::new(-d, d), c + Vec2::new(d, -d)], stroke);
-                if response.clicked() {
-                    ctx.send_viewport_cmd(ViewportCommand::Close);
-                }
-            }
-            1 => {
-                p.rect_stroke(
-                    Rect::from_center_size(c, Vec2::splat(d * 2.0)),
-                    2.0,
-                    stroke,
-                    egui::StrokeKind::Middle,
-                );
-                if response.clicked() {
-                    ctx.send_viewport_cmd(ViewportCommand::Maximized(!maximized));
-                }
-            }
-            _ => {
-                p.line_segment(
-                    [c + Vec2::new(-d, d - 1.0), c + Vec2::new(d, d - 1.0)],
-                    stroke,
-                );
-                if response.clicked() {
-                    ctx.send_viewport_cmd(ViewportCommand::Minimized(true));
-                }
-            }
+        if response.clicked() {
+            ctx.send_viewport_cmd(match kind {
+                0 => ViewportCommand::Close,
+                1 => ViewportCommand::Maximized(!maximized),
+                _ => ViewportCommand::Minimized(true),
+            });
         }
     }
+}
+
+/// Where the window buttons sit, from the theme's layout.
+struct WindowButtons {
+    lights: bool,
+    left: bool,
+    /// The first button's centre, measured in from the window's edge.
+    inset: f32,
+    step: f32,
+    hit: f32,
+    edge: f32,
+    y: f32,
+}
+
+impl WindowButtons {
+    fn new(rect: Rect) -> Self {
+        use crate::theme::{ButtonStyle, Side};
+        let layout = &theme().layout;
+        let lights = layout.window_button_style == ButtonStyle::TrafficLights;
+        let left = layout.window_buttons == Side::Left;
+        let (inset, step, hit) = if lights {
+            (22.0, 20.0, 18.0)
+        } else {
+            (28.0, 34.0, 28.0)
+        };
+        let edge = if left { rect.left() } else { rect.right() };
+        Self {
+            lights,
+            left,
+            inset,
+            step,
+            hit,
+            edge,
+            y: rect.center().y,
+        }
+    }
+
+    /// Close is 0, maximise 1, minimise 2. On the left they run close, minimise, maximise.
+    fn centre(&self, kind: usize) -> Pos2 {
+        let slot = match (self.left, kind) {
+            (true, 1) => 2.0,
+            (true, 2) => 1.0,
+            (_, k) => k as f32,
+        };
+        let from_edge = self.inset + slot * self.step;
+        let x = if self.left {
+            self.edge + from_edge
+        } else {
+            self.edge - from_edge
+        };
+        Pos2::new(x, self.y)
+    }
+
+    /// How far the buttons reach in from the left edge, for what comes after them.
+    fn lead(&self) -> f32 {
+        if self.left {
+            self.inset + 2.0 * self.step + 12.0
+        } else {
+            0.0
+        }
+    }
+}
+
+const fn rgb(r: u8, g: u8, b: u8) -> Color32 {
+    Color32::from_rgb(r, g, b)
 }
 
 const RELEASE: &str = "release_after_compositor_grab";
@@ -972,6 +1244,11 @@ pub fn scrim_alpha(t: f32) -> f32 {
 /// A black wash over `rect`, `alpha` dark at the top and clear at the bottom, with the top
 /// corners rounded by `radius`. Rows of vertices run down it, each as wide as the shape is there.
 pub fn scrim_mesh(rect: Rect, radius: f32, alpha: u8) -> Mesh {
+    fade_mesh(rect, radius, Color32::BLACK, alpha)
+}
+
+/// Like [`scrim_mesh`] in any colour: `colour` at `alpha` at the top, clear at the bottom.
+fn fade_mesh(rect: Rect, radius: f32, colour: Color32, alpha: u8) -> Mesh {
     const ARC: u32 = 5;
     const BODY: u32 = 14;
     let radius = radius.min(rect.height() / 2.0).max(0.0);
@@ -985,7 +1262,7 @@ pub fn scrim_mesh(rect: Rect, radius: f32, alpha: u8) -> Mesh {
             0.0
         };
         let a = (f32::from(alpha) * scrim_alpha(down / rect.height().max(1.0))).round() as u8;
-        let colour = Color32::from_rgba_unmultiplied(0, 0, 0, a);
+        let colour = Color32::from_rgba_unmultiplied(colour.r(), colour.g(), colour.b(), a);
         let y = rect.top() + down;
         mesh.colored_vertex(pos2(rect.left() + inset, y), colour);
         mesh.colored_vertex(pos2(rect.right() - inset, y), colour);
@@ -1012,6 +1289,78 @@ pub fn gear(p: &Painter, c: Pos2, r: f32, colour: Color32) {
     }
 }
 
+/// Sliders: three lines, each with a knob at a different place along it.
+pub fn sliders(p: &Painter, c: Pos2, r: f32, colour: Color32) {
+    let line = Stroke::new(r * 0.16, colour);
+    for (row, knob) in [(-0.62_f32, 0.35_f32), (0.0, -0.4), (0.62, 0.15)] {
+        let y = c.y + row * r;
+        p.line_segment([pos2(c.x - r, y), pos2(c.x + r, y)], line);
+        p.circle_filled(pos2(c.x + knob * r, y), r * 0.27, colour);
+    }
+}
+
+/// An on/off switch: a pill whose knob slides over and fills with the selection colour.
+pub fn switch(ui: &mut Ui, on: &mut bool) -> Response {
+    let (rect, mut response) = ui.allocate_exact_size(vec2(36.0, 20.0), Sense::click());
+    if response.clicked() {
+        *on = !*on;
+        response.mark_changed();
+    }
+    response.widget_info(|| {
+        egui::WidgetInfo::selected(egui::WidgetType::Checkbox, ui.is_enabled(), *on, "")
+    });
+    if ui.is_rect_visible(rect) {
+        let t = ui.ctx().animate_bool_responsive(response.id, *on);
+        paint_switch(ui, rect, t, response.hovered());
+    }
+    response
+}
+
+/// A filled circle whose edge fades out over `soft` points either side of `radius`.
+pub fn soft_disc(centre: Pos2, radius: f32, soft: f32, colour: Color32) -> egui::Shape {
+    const STEPS: u32 = 96;
+    let mut mesh = egui::Mesh::default();
+    let (inner, outer) = ((radius - soft).max(0.0), radius + soft);
+    mesh.colored_vertex(centre, colour);
+    for i in 0..STEPS {
+        let d = Vec2::angled(i as f32 * TAU / STEPS as f32);
+        mesh.colored_vertex(centre + d * inner, colour);
+        mesh.colored_vertex(centre + d * outer, Color32::TRANSPARENT);
+    }
+    for i in 0..STEPS {
+        let (a, b) = (1 + 2 * i, 1 + 2 * ((i + 1) % STEPS));
+        mesh.add_triangle(0, a, b);
+        mesh.add_triangle(a, a + 1, b);
+        mesh.add_triangle(a + 1, b, b + 1);
+    }
+    egui::Shape::mesh(mesh)
+}
+
+/// Paints a switch's pill and knob; `t` runs from 0 (off) to 1 (on).
+fn paint_switch(ui: &Ui, rect: Rect, t: f32, hot: bool) {
+    let fill = raised().lerp_to_gamma(ui.visuals().selection.bg_fill, t);
+    let edge = if hot { cream_dim() } else { edge() };
+    let radius = rect.height() / 2.0;
+    let p = ui.painter();
+    p.rect(
+        rect,
+        CornerRadius::same(radius as u8),
+        fill,
+        Stroke::new(1.0_f32, edge.lerp_to_gamma(fill, t)),
+        egui::StrokeKind::Inside,
+    );
+    let knob = pos2(
+        egui::lerp(rect.left() + radius..=rect.right() - radius, t),
+        rect.center().y,
+    );
+    p.circle_filled(
+        knob + vec2(0.0, 1.0),
+        radius - 3.0,
+        Color32::from_black_alpha(50),
+    );
+    p.circle_filled(knob, radius - 3.0, cream());
+}
+
 /// A rounded search box: a magnifier, a clear button once something is typed, and an optional
 /// small chip at the end (label, hover text). Escape empties it. Returns the text box's
 /// response, marked changed when the text was cleared, and whether the chip was clicked.
@@ -1031,10 +1380,10 @@ pub fn search_field(
         bar,
         CornerRadius::same((HEIGHT / 2.0) as u8),
         Color32::from_black_alpha(110),
-        Stroke::new(1.0_f32, if focused { accent } else { EDGE }),
+        Stroke::new(1.0_f32, if focused { accent } else { edge() }),
         egui::StrokeKind::Inside,
     );
-    let ink = if focused { CREAM } else { CREAM_DIM };
+    let ink = if focused { cream() } else { cream_dim() };
     let lens = pos2(bar.left() + 17.0, bar.center().y - 1.0);
     ui.painter()
         .circle_stroke(lens, 5.0, Stroke::new(1.5_f32, ink));
@@ -1048,7 +1397,7 @@ pub fn search_field(
     if let Some((label, hover)) = chip {
         let galley =
             ui.painter()
-                .layout_no_wrap(label.into(), egui::FontId::proportional(12.0), CREAM);
+                .layout_no_wrap(label.into(), egui::FontId::proportional(12.0), cream());
         let width = galley.size().x + 16.0;
         let rect = Rect::from_min_size(
             pos2(right - width, bar.center().y - 10.0),
@@ -1065,7 +1414,7 @@ pub fn search_field(
         };
         ui.painter().rect_filled(rect, CornerRadius::same(10), fill);
         ui.painter()
-            .galley(rect.center() - galley.size() / 2.0, galley, CREAM);
+            .galley(rect.center() - galley.size() / 2.0, galley, cream());
         chip_clicked = hit.clicked();
         right = rect.left() - 8.0;
     }
@@ -1079,7 +1428,7 @@ pub fn search_field(
                 Sense::click(),
             )
             .on_hover_cursor(CursorIcon::PointingHand);
-        let ink = if hit.hovered() { CREAM } else { CREAM_DIM };
+        let ink = if hit.hovered() { cream() } else { cream_dim() };
         for side in [1.0, -1.0] {
             ui.painter().line_segment(
                 [c + vec2(-3.5, -3.5 * side), c + vec2(3.5, 3.5 * side)],
@@ -1121,6 +1470,130 @@ pub fn search_field(
     (response, chip_clicked)
 }
 
+/// A 0 to 1 amount from a theme as an 8-bit alpha.
+pub fn alpha(amount: f32) -> u8 {
+    (amount * 255.0).round().clamp(0.0, 255.0) as u8
+}
+
+/// A floating or glass panel's frame: its fill and corners, and with glass on, a thin light rim
+/// and a soft shadow underneath.
+pub fn glass_frame(fill: Color32, radius: CornerRadius) -> egui::Frame {
+    let glass = &theme().glass;
+    let frame = egui::Frame::new().fill(fill).corner_radius(radius);
+    if !glass.enabled {
+        return frame;
+    }
+    frame
+        .stroke(Stroke::new(
+            1.0_f32,
+            Color32::from_white_alpha(alpha(glass.rim)),
+        ))
+        .shadow(egui::Shadow {
+            offset: [0, 10],
+            blur: 34,
+            spread: 0,
+            color: Color32::from_black_alpha(alpha(glass.shadow * 0.55)),
+        })
+}
+
+/// The frames for a docked panel, as (the panel's frame, a card inside it). Floating, the panel
+/// is a clear `gap` round the card: egui sizes a panel's frame without its outer margin, so an
+/// outer margin would push the card off the window. Docked, the card is the panel's frame.
+pub fn panel_frames(
+    card: egui::Frame,
+    gap: egui::Margin,
+    floating: bool,
+) -> (egui::Frame, Option<egui::Frame>) {
+    if floating {
+        (egui::Frame::new().inner_margin(gap), Some(card))
+    } else {
+        (card, None)
+    }
+}
+
+/// Runs `add` inside `card`, filling the space, if there is one (see [`panel_frames`]).
+pub fn in_card<R>(ui: &mut Ui, card: Option<egui::Frame>, add: impl FnOnce(&mut Ui) -> R) -> R {
+    match card {
+        Some(card) => {
+            card.show(ui, |ui| {
+                ui.set_min_size(ui.available_size());
+                add(ui)
+            })
+            .inner
+        }
+        None => add(ui),
+    }
+}
+
+/// The sheen on a glass panel: light fading down over its upper part, and a brighter rim along
+/// the top edge where light would catch it. Paint it over the panel's fill, under its contents.
+pub fn glass_shine(p: &Painter, rect: Rect, radius: f32) {
+    let glass = &theme().glass;
+    if !glass.enabled {
+        return;
+    }
+    let band = Rect::from_min_size(
+        rect.min,
+        vec2(rect.width(), (rect.height() * 0.55).min(90.0)),
+    );
+    p.add(Shape::mesh(fade_mesh(
+        band,
+        radius,
+        Color32::WHITE,
+        alpha(glass.highlight),
+    )));
+    let top = Rect::from_min_size(rect.min, vec2(rect.width(), radius.max(8.0) + 2.0));
+    p.with_clip_rect(top.intersect(p.clip_rect())).rect_stroke(
+        rect,
+        radius,
+        Stroke::new(1.0_f32, Color32::from_white_alpha(alpha(glass.rim * 1.8))),
+        egui::StrokeKind::Inside,
+    );
+}
+
+/// A checkbox, drawn as the theme says: egui's tick box, or an on/off switch.
+#[allow(clippy::disallowed_methods)]
+pub fn checkbox(ui: &mut Ui, on: &mut bool, text: impl Into<egui::WidgetText>) -> Response {
+    if theme().layout.checkbox_style == crate::theme::CheckStyle::Tick {
+        return ui.checkbox(on, text.into());
+    }
+    let (track, gap) = (vec2(30.0, 18.0), 8.0);
+    let wrap = ui.available_width() - track.x - gap;
+    let galley = text
+        .into()
+        .into_galley(ui, None, wrap, egui::TextStyle::Button);
+    let size = vec2(
+        track.x + gap + galley.size().x,
+        track
+            .y
+            .max(galley.size().y)
+            .max(ui.spacing().interact_size.y),
+    );
+    let (rect, mut response) = ui.allocate_exact_size(size, Sense::click());
+    if response.clicked() {
+        *on = !*on;
+        response.mark_changed();
+    }
+    response.widget_info(|| {
+        egui::WidgetInfo::selected(
+            egui::WidgetType::Checkbox,
+            ui.is_enabled(),
+            *on,
+            galley.text(),
+        )
+    });
+    if ui.is_rect_visible(rect) {
+        let t = ui.ctx().animate_bool_responsive(response.id, *on);
+        let visuals = ui.style().interact(&response);
+        let rail = Rect::from_min_size(pos2(rect.left(), rect.center().y - track.y / 2.0), track);
+        paint_switch(ui, rail, t, response.hovered());
+        let p = ui.painter();
+        let text_at = pos2(rail.right() + gap, rect.center().y - galley.size().y / 2.0);
+        p.galley(text_at, galley, visuals.text_color());
+    }
+    response
+}
+
 /// The one way to make a vertical scroll area. Its width is fixed to the space it is given, so
 /// the scrollbar stays against the panel's edge instead of following the longest row. Plain
 /// `egui::ScrollArea::vertical()` is banned by clippy.toml; see the "Layout rules" in README.
@@ -1144,7 +1617,8 @@ mod tests {
         let _ = ctx.run(raw, |ctx| {
             egui::Area::new("test-area".into()).show(ctx, |ui| {
                 ui.set_width(300.0);
-                let (reply, _) = search_field(ui, text, "test-search".into(), "hint", None, ACCENT);
+                let (reply, _) =
+                    search_field(ui, text, "test-search".into(), "hint", None, accent());
                 changed = reply.changed();
             });
         });

@@ -391,13 +391,13 @@ impl Skratch {
 
     /// The panel of a card: its background and edge.
     fn card_frame(ui: &egui::Ui, rect: Rect) {
-        let radius = CornerRadius::same(style::RADIUS);
+        let radius = CornerRadius::same(style::theme().shape.card_radius);
         ui.painter()
-            .rect_filled(rect, radius, style::PANEL.gamma_multiply(0.94));
+            .rect_filled(rect, radius, style::panel().gamma_multiply(0.94));
         ui.painter().rect_stroke(
             rect,
             radius,
-            Stroke::new(1.0_f32, style::EDGE),
+            Stroke::new(1.0_f32, style::edge()),
             egui::StrokeKind::Inside,
         );
     }
@@ -475,7 +475,7 @@ impl Skratch {
                 ui.label(
                     RichText::new("SUGGESTED FIX")
                         .size(10.5)
-                        .color(style::CREAM_DIM),
+                        .color(style::cream_dim()),
                 );
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if count > 1
@@ -488,7 +488,7 @@ impl Skratch {
                     ui.label(
                         RichText::new(format!("{}/{count}", shown + 1))
                             .size(12.0)
-                            .color(style::CREAM),
+                            .color(style::cream()),
                     );
                     if count > 1
                         && chevron(ui, Way::Left)
@@ -577,7 +577,7 @@ impl Skratch {
             ui.label(
                 RichText::new("FIX APPLIED")
                     .size(10.5)
-                    .color(style::CREAM_DIM),
+                    .color(style::cream_dim()),
             );
             ui.vertical(|ui| {
                 if applied.tags {
@@ -587,7 +587,7 @@ impl Skratch {
                         egui::Label::new(
                             RichText::new(format!("Cover: {}", cover.label))
                                 .size(12.0)
-                                .color(style::CREAM),
+                                .color(style::cream()),
                         )
                         .truncate(),
                     );
@@ -758,7 +758,7 @@ impl Skratch {
                                     ui.label(
                                         RichText::new(format!("{}/{count}", at + 1))
                                             .size(12.0)
-                                            .color(style::CREAM),
+                                            .color(style::cream()),
                                     );
                                     if chevron(ui, Way::Right)
                                         .on_hover_text("Next match")
@@ -822,7 +822,7 @@ impl Skratch {
                                     match &track {
                                         Some(track) => tidyrow::identity(ui, track),
                                         None => {
-                                            ui.label(RichText::new(label).color(style::CREAM));
+                                            ui.label(RichText::new(label).color(style::cream()));
                                         }
                                     }
                                     tidyrow::changes(ui, choice, false, accent);
@@ -850,7 +850,7 @@ impl Skratch {
 /// The lines of a card: each change, and the cover.
 fn change_lines(ui: &mut egui::Ui, choice: &Choice) {
     let line = |ui: &mut egui::Ui, text: String| {
-        ui.add(egui::Label::new(RichText::new(text).size(12.0).color(style::CREAM)).truncate());
+        ui.add(egui::Label::new(RichText::new(text).size(12.0).color(style::cream())).truncate());
     };
     for change in choice.changes.iter().take(4) {
         line(
@@ -878,13 +878,13 @@ enum Way {
 fn chevron(ui: &mut egui::Ui, way: Way) -> egui::Response {
     let (rect, response) = ui.allocate_exact_size(vec2(22.0, 24.0), Sense::click());
     let colour = if response.hovered() {
-        style::CREAM
+        style::cream()
     } else {
-        style::CREAM_DIM
+        style::cream_dim()
     };
     if response.hovered() {
         ui.painter()
-            .rect_filled(rect, CornerRadius::same(5), style::RAISED);
+            .rect_filled(rect, CornerRadius::same(5), style::raised());
     }
     let c = rect.center();
     let points = match way {

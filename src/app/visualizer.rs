@@ -72,7 +72,14 @@ impl Viz {
         strength: f32,
         hole: Option<f32>,
     ) {
-        let hot = accent.lerp_to_gamma(style::CREAM, 0.55);
+        // themes that keep the accent for controls draw faint white bars instead
+        let look = &style::theme().visualizer;
+        let accent = match look.color {
+            crate::theme::Tint::Accent => accent,
+            crate::theme::Tint::Text => style::cream(),
+        };
+        let strength = strength * look.opacity;
+        let hot = accent.lerp_to_gamma(style::cream(), 0.55);
         let base = accent.gamma_multiply(0.55);
         let tint = |c: Color32, a: f32| c.gamma_multiply(a * strength);
         // a soft glow in the middle that swells with the bass
@@ -153,7 +160,7 @@ impl Viz {
                                 pos2(x + width, y + 1.0),
                                 pos2(x, y + 1.0),
                             ],
-                            [tint(style::CREAM, 0.9); 4],
+                            [tint(style::cream(), 0.9); 4],
                         );
                     }
                 }
@@ -194,7 +201,7 @@ impl Viz {
                                     pos2(x + width, y + 1.5),
                                     pos2(x, y + 1.5),
                                 ],
-                                [tint(style::CREAM, 0.8); 4],
+                                [tint(style::cream(), 0.8); 4],
                             );
                         }
                     }
@@ -226,7 +233,7 @@ impl Viz {
                         painter.circle_filled(
                             centre + dir * (inner + 9.0 + self.caps[i] * reach),
                             stroke * 0.55,
-                            tint(style::CREAM, 0.85),
+                            tint(style::cream(), 0.85),
                         );
                     }
                 }
@@ -298,8 +305,9 @@ impl Skratch {
         });
         if full {
             // the drawer has these with the rest of the lyrics' own options
-            ui.checkbox(&mut cfg.lyrics, "Lyrics");
-            ui.checkbox(
+            style::checkbox(ui, &mut cfg.lyrics, "Lyrics");
+            style::checkbox(
+                ui,
                 &mut self.state.lyric_style.shadow,
                 "Soft shadow behind lyrics",
             );
@@ -311,12 +319,12 @@ impl Skratch {
                     }
                 });
             });
-            ui.checkbox(&mut cfg.record, "Spinning record");
+            style::checkbox(ui, &mut cfg.record, "Spinning record");
         } else {
-            ui.checkbox(&mut cfg.behind_lists, "Show behind Up next and Library");
+            style::checkbox(ui, &mut cfg.behind_lists, "Show behind Up next and Library");
         }
-        ui.checkbox(&mut cfg.peak_caps, "Falling peak caps");
-        ui.checkbox(&mut cfg.reflection, "Reflection (bars)");
+        style::checkbox(ui, &mut cfg.peak_caps, "Falling peak caps");
+        style::checkbox(ui, &mut cfg.reflection, "Reflection (bars)");
         let mut reset = false;
         ui.horizontal_wrapped(|ui| {
             reset = ui.button("Reset visualizer").clicked();
@@ -383,13 +391,9 @@ impl Skratch {
             painter.text(
                 pos2(rect.left() + 24.0, rect.bottom() - 22.0),
                 Align2::LEFT_BOTTOM,
-                format!(
-                    "{}  -  {}",
-                    track.title,
-                    super::display(&track.artist, "Unknown artist")
-                ),
+                super::now_line(track),
                 FontId::proportional(15.0),
-                style::CREAM_DIM.gamma_multiply(0.8),
+                style::cream_dim().gamma_multiply(0.8),
             );
         }
         // double-click toggles the window itself between full screen and normal
@@ -491,28 +495,45 @@ impl Skratch {
                 _ => (0.3, 0.6),
             };
             let colour = if offset == 0 {
-                self.accent
+                self.lyric_colour()
             } else {
-                style::CREAM
+                style::cream()
             };
-            let galley = painter.layout(
-                text.clone(),
-                FontId::proportional(big * scale),
-                colour.gamma_multiply(alpha),
-                wrap,
-            );
-            rows.push((galley, colour));
+            let font = FontId::proportional(big * scale);
+            let colour = colour.gamma_multiply(alpha);
+            let right = skratch::rtl::has_rtl(text)
+                && (self.lyrics.rtl == Some(true) || skratch::rtl::starts_rtl(text));
+            let galley = if skratch::rtl::has_rtl(text) {
+                // wrapped before reordering, so the rows read from the top
+                let measure = |s: &str| {
+                    let g = painter.layout_no_wrap(s.to_owned(), font.clone(), colour);
+                    g.size().x
+                };
+                let rows = skratch::rtl::rows(text, wrap, measure).join("\n");
+                let mut job = egui::text::LayoutJob::simple(rows, font, colour, f32::INFINITY);
+                if right {
+                    job.halign = egui::Align::RIGHT;
+                }
+                painter.layout_job(job)
+            } else {
+                painter.layout(text.clone(), font, colour, wrap)
+            };
+            rows.push((galley, colour, right));
         }
         let gap = 10.0;
-        let height: f32 = rows.iter().map(|(g, _)| g.size().y + gap).sum();
+        let height: f32 = rows.iter().map(|(g, ..)| g.size().y + gap).sum();
         let mut y = zone.center().y - height / 2.0;
-        for (galley, colour) in rows {
-            let x = if sideways {
+        for (galley, colour, right) in rows {
+            let x = if sideways && right {
+                zone.right() - margin - galley.size().x
+            } else if sideways {
                 zone.left() + margin
             } else {
                 zone.center().x - galley.size().x / 2.0
             };
             let next = y + galley.size().y + gap;
+            // a right-aligned galley reaches left of where it is put
+            let x = x - galley.rect.min.x;
             painter.add(egui::epaint::TextShape::new(pos2(x, y), galley, colour));
             y = next;
         }

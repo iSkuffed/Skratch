@@ -1,0 +1,123 @@
+# Skratch Classic: warm near-black, cream text, an accent that follows the playing cover.
+#
+# This file is also the manual for theme files. To make your own, pick "Copy this theme to
+# edit" under Look in the sidebar (or put any *.toml in the themes folder) and change what you
+# like. Every key is optional: whatever a theme leaves out comes from this file. Skratch
+# watches the themes folder, so saving the file restyles the window straight away; a mistake
+# keeps the last good look and shows the line it is on.
+#
+# Colours are "#rrggbb", or "#rrggbbaa" where the last pair is the opacity (00 clear, ff solid).
+# See-through surfaces show the backdrop through them, which is how glass looks are made.
+
+name = "Skratch Classic"
+author = "Skratch"
+description = "Warm near-black and cream, tinted by the playing cover."
+# "dark" or "light": the starting point for everything this file does not cover.
+base = "dark"
+
+[colors]
+background = "#0e0c0b"     # behind everything, and the window's outer edge
+title_bar = "#13100f"
+sidebar = "#110e0d"
+panel = "#191513"          # the page in the middle
+player_bar = "#151211"
+popup = "#191513"          # dialogs, menus and tooltips
+field = "#0e0c0b"          # inside text boxes and sliders
+raised = "#2a2420"         # buttons, chips, cards
+raised_hover = "#3c332d"   # buttons under the pointer
+edge = "#3c332e"           # outlines: the window, text boxes, cards
+separator = "#2e2723"      # divider lines
+text = "#f1e7d6"           # titles and strong text
+label = "#ded4c4"          # ordinary labels
+text_dim = "#968b7e"       # secondary text
+text_hover = "#ffffff"     # text on a button under the pointer
+accent = "#f0964e"         # links, the seek bar, the play button
+follow_cover = true        # the accent takes the playing cover's colour instead
+close_hover = "#be4238"    # the close button under the pointer
+
+[shape]
+# Corner radii in points.
+window_radius = 12         # the window itself (square when maximised)
+card_radius = 12           # suggestion cards and setup steps
+widget_radius = 7          # buttons, text boxes
+popup_radius = 10          # dialogs
+menu_radius = 6            # menus, drop-down lists and pop-ups
+panel_radius = 18          # the sidebar, when panels float (see [layout])
+player_radius = 18         # the player bar, when panels float
+item_spacing = [8.0, 7.0]  # space between widgets, across and down
+button_padding = [4.0, 1.0]
+
+[layout]
+# Floating panels: the sidebar and the player bar become rounded cards inset from the window
+# edge by `panel_gap`, with the backdrop showing round them.
+floating_panels = false
+panel_gap = 10.0
+sidebar = "left"                 # "left" or "right"
+window_buttons = "right"         # "left" or "right"
+window_button_style = "plain"    # "plain" or "traffic_lights" (red, yellow, green dots)
+checkbox_style = "tick"          # "tick" or "switch"
+logo_tint = "accent"             # the logo and wordmark in the title bar: "accent" or "text"
+
+[glass]
+# Glass surfaces (the sidebar and the player bar): a light sheen along the top, a thin bright
+# rim and a soft shadow underneath. Give those panels see-through colours above to let the
+# backdrop through. Each amount is 0 to 1.
+enabled = false
+highlight = 0.10
+rim = 0.14
+shadow = 0.5
+# Frosted glass: the halo under a glass panel shows through softened by this many points, as
+# if the glass were frosted. 0 is clear glass.
+frost = 0.0
+
+[backdrop]
+# What fills the window behind the panels:
+#   "solid"    the background colour
+#   "gradient" the `gradient` colours, top to bottom
+#   "cover"    the playing cover, blurred; the gradient (or the background) when nothing plays
+#   "image"    the picture at `image` (a path, relative to this file's folder)
+kind = "solid"
+gradient = []
+image = ""
+blur = 4.0           # how soft the cover or picture is
+saturation = 1.3     # 1 keeps its colours, more makes them richer
+dim = 0.45           # how much it is darkened, 0 to 1, so text stays readable
+
+[effects]
+grain = 0.027        # film grain strength (0 none); the Look toggle can still turn it off
+mood = 1.0           # how much the cover tints the panels and Now playing (0 none, 1 normal)
+wash = 0.10          # the accent glow at the top of each page
+shadows = 1.0        # strength of the shadows under covers
+
+[fonts]
+# "dm-sans", "dm-serif", "inter", "inter-semibold", "egui" (the built-in face), or a path to a
+# .ttf or .otf file (relative to this file's folder). The Look toggle can switch them off.
+body = "dm-sans"
+display = "dm-serif"   # headings and the wordmark
+heading_size = 26.0
+
+[turntable]
+record = "#090807"           # the vinyl
+arm = "#786d62"              # the tonearm
+# "classic": the arm's pivot is a button and its head takes the accent;
+# "metal": pivot and head are the arm's own colour, like brushed steel
+arm_style = "classic"
+# Paint the record's glow under the sidebar and the player bar, so it shows through
+# see-through panels. Off, it stays inside the page.
+halo_under_panels = false
+halo_reach = 1.0             # how far the glow spreads, times the usual size
+
+[lyrics]
+current = "accent"           # the line being sung: "accent" or "text" colour
+current_face = "body"        # its typeface: "body", or "display" (the heading face)
+others = 1.0                 # how strongly the other lines show, 0 to 1
+edge_fade = 0.0              # points over which lines fade out at the top and bottom (0 none)
+
+[visualizer]
+color = "accent"             # the bars: "accent" or "text" colour
+opacity = 1.0                # how strongly they show, 0 to 1
+
+[options]
+# The theme's own settings: the user can change them under Settings, Appearance, and each
+# theme keeps what was picked for it. These are what it starts with.
+now_playing_art = "record"   # Now playing shows a spinning "record", or the "cover" as a square

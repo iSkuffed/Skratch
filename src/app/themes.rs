@@ -1,0 +1,533 @@
+//! Themes on the fly: the built-in and user themes, the picker under Look, reloading the chosen
+//! theme's file when it changes on disk, and the backdrop a theme can put behind the panels.
+use super::Skratch;
+use crate::{
+    style,
+    theme::{self, BackdropKind},
+};
+use eframe::egui::{self, Color32, ColorImage, CornerRadius, Rect, TextureHandle, pos2};
+use std::{
+    path::{Path, PathBuf},
+    sync::mpsc,
+    time::{Duration, Instant, SystemTime},
+};
+
+/// One theme the picker offers.
+pub struct Entry {
+    pub key: String,
+    pub name: String,
+    /// The user's file; `None` for a built-in theme.
+    pub path: Option<PathBuf>,
+    stamp: Option<SystemTime>,
+}
+
+#[derive(Default)]
+pub struct Themes {
+    pub list: Vec<Entry>,
+    /// What is wrong with the chosen theme, shown under the picker until it is fixed.
+    pub error: Option<String>,
+    scanned: Option<Instant>,
+    /// The chosen theme's file and its modification time when it was last read.
+    loaded: Option<(PathBuf, Option<SystemTime>)>,
+}
+
+fn stamp(path: &Path) -> Option<SystemTime> {
+    path.metadata().and_then(|meta| meta.modified()).ok()
+}
+
+impl Themes {
+    /// Lists the built-in themes and the `*.toml` files in `dir`. A user file with a built-in
+    /// theme's name takes its place. Files are only read again when they change.
+    fn scan(&mut self, dir: &Path) {
+        let old = std::mem::take(&mut self.list);
+        let mut list: Vec<Entry> = theme::BUILT_IN
+            .iter()
+            .map(|(key, text)| Entry {
+                key: key.to_string(),
+                name: theme::parse(text).map(|t| t.name).unwrap_or_default(),
+                path: None,
+                stamp: None,
+            })
+            .collect();
+        let mut files: Vec<PathBuf> = std::fs::read_dir(dir)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|entry| entry.path())
+            .filter(|path| path.extension().is_some_and(|ext| ext == "toml"))
+            .collect();
+        files.sort();
+        for path in files {
+            let Some(key) = path.file_stem().map(|s| s.to_string_lossy().into_owned()) else {
+                continue;
+            };
+            let stamp = stamp(&path);
+            let before = old.iter().find(|e| e.path.as_ref() == Some(&path));
+            let name = match before {
+                Some(entry) if entry.stamp == stamp => entry.name.clone(),
+                // a file with a mistake in it keeps the name it had
+                _ => theme::load(&path)
+                    .map(|t| t.name)
+                    .ok()
+                    .filter(|name| !name.is_empty())
+                    .or_else(|| before.map(|e| e.name.clone()))
+                    .unwrap_or_else(|| key.clone()),
+            };
+            list.retain(|e| e.key != key);
+            list.push(Entry {
+                key,
+                name,
+                path: Some(path),
+                stamp,
+            });
+        }
+        self.list = list;
+        self.scanned = Some(Instant::now());
+    }
+}
+
+/// The picture behind the panels, when the theme asks for one.
+#[derive(Default)]
+pub struct Backdrop {
+    /// What the picture is made from: the file, the blur and the saturation.
+    key: Option<String>,
+    rx: Option<mpsc::Receiver<(String, Option<ColorImage>)>>,
+    picture: Option<TextureHandle>,
+    /// The picture before, fading out under the new one.
+    previous: Option<TextureHandle>,
+    since: f64,
+    gradient: Option<(Vec<Color32>, TextureHandle)>,
+    /// Where the backdrop was last painted: the window.
+    rect: Option<Rect>,
+}
+
+/// `path`'s picture shrunk, blurred and made more colourful. Blurring a 64 px copy is quick
+/// and, stretched over the window with linear filtering, looks like a much bigger blur.
+fn blurred(path: &Path, blur: f32, saturation: f32) -> Option<ColorImage> {
+    let image = image::ImageReader::open(path)
+        .ok()?
+        .with_guessed_format()
+        .ok()?
+        .decode()
+        .ok()?;
+    // A soft wash needs no detail: shrink hard, blur, and let the linear texture filter stretch
+    // it. `blur` is measured on a 64 px picture; fewer pixels than that show as streaks.
+    let side = if blur > 0.5 { 64 } else { 1600 };
+    let mut small = image.thumbnail(side, side).to_rgba8();
+    if blur > 0.5 {
+        small = image::imageops::blur(&small, blur * side as f32 / 64.0);
+    }
+    for px in small.pixels_mut() {
+        let [r, g, b, _] = px.0.map(f32::from);
+        let grey = 0.299 * r + 0.587 * g + 0.114 * b;
+        for (out, c) in px.0.iter_mut().zip([r, g, b]) {
+            *out = (grey + (c - grey) * saturation).round().clamp(0.0, 255.0) as u8;
+        }
+        px.0[3] = 255;
+    }
+    Some(ColorImage::from_rgba_unmultiplied(
+        [small.width() as usize, small.height() as usize],
+        small.as_raw(),
+    ))
+}
+
+/// A tall strip running through `stops` from top to bottom, to stretch over the window.
+fn gradient_image(stops: &[Color32]) -> ColorImage {
+    const ROWS: usize = 64;
+    let pixels = (0..ROWS)
+        .map(|row| {
+            let at = row as f32 / (ROWS - 1) as f32 * (stops.len() - 1) as f32;
+            let (i, t) = (at.floor() as usize, at.fract());
+            let next = stops[(i + 1).min(stops.len() - 1)];
+            stops[i].lerp_to_gamma(next, t)
+        })
+        .collect();
+    ColorImage::new([1, ROWS], pixels)
+}
+
+/// The part of a `size` picture that covers `rect` without stretching, in texture coordinates.
+fn cover_uv(size: egui::Vec2, rect: Rect) -> Rect {
+    let scale = (rect.width() / size.x).max(rect.height() / size.y);
+    let seen = rect.size() / scale / size;
+    Rect::from_center_size(pos2(0.5, 0.5), seen)
+}
+
+impl Skratch {
+    pub(super) fn themes_folder(&self) -> PathBuf {
+        self.data_dir.join("themes")
+    }
+
+    /// What Now playing shows for the theme in use: the user's pick for it, else the theme's.
+    pub(super) fn now_playing_art(&self) -> theme::Art {
+        self.state
+            .theme_options
+            .get(self.theme_key())
+            .and_then(|o| o.now_playing_art)
+            .unwrap_or(style::theme().options.now_playing_art)
+    }
+
+    /// Sets what Now playing shows, for the theme in use only.
+    pub(super) fn set_now_playing_art(&mut self, art: theme::Art) {
+        let key = self.theme_key().to_string();
+        self.state
+            .theme_options
+            .entry(key)
+            .or_default()
+            .now_playing_art = Some(art);
+    }
+
+    pub(super) fn theme_key(&self) -> &str {
+        if self.state.theme.is_empty() {
+            theme::DEFAULT
+        } else {
+            &self.state.theme
+        }
+    }
+
+    /// Lists the themes and puts the saved one in use, at startup.
+    pub(super) fn start_themes(&mut self) {
+        let dir = self.themes_folder();
+        self.themes.scan(&dir);
+        self.load_theme();
+    }
+
+    /// Puts the chosen theme in use. A theme that does not load leaves the look as it was and
+    /// says why under the picker.
+    pub(super) fn load_theme(&mut self) {
+        let key = self.theme_key().to_string();
+        let entry = self.themes.list.iter().find(|e| e.key == key);
+        let path = entry.and_then(|e| e.path.clone());
+        let loaded = match (&path, theme::BUILT_IN.iter().find(|(k, _)| *k == key)) {
+            (Some(path), _) => theme::load(path).map_err(|e| {
+                let file = path.file_name().unwrap_or_default().to_string_lossy();
+                format!("{file}, {e}")
+            }),
+            (None, Some((_, text))) => theme::parse(text),
+            (None, None) => Err(format!("there is no theme called \"{key}\"")),
+        };
+        self.themes.loaded = path.map(|path| {
+            let stamp = stamp(&path);
+            (path, stamp)
+        });
+        match loaded {
+            Ok(theme) => {
+                theme::set(theme);
+                self.themes.error = None;
+            }
+            Err(error) => {
+                self.message(format!("Theme not changed. {error}"));
+                self.themes.error = Some(error);
+            }
+        }
+    }
+
+    /// Looks over the themes folder about once a second, and reloads the chosen theme when its
+    /// file has been saved.
+    pub(super) fn poll_themes(&mut self) {
+        if self
+            .themes
+            .scanned
+            .is_some_and(|at| at.elapsed() < Duration::from_secs(1))
+        {
+            return;
+        }
+        let dir = self.themes_folder();
+        self.themes.scan(&dir);
+        let key = self.theme_key();
+        let Some(entry) = self.themes.list.iter().find(|e| e.key == key) else {
+            return;
+        };
+        let current = entry.path.clone().map(|path| (path, entry.stamp));
+        if current != self.themes.loaded {
+            self.load_theme();
+        }
+    }
+
+    /// The theme picker: a list of the built-in and user themes, and buttons to open the themes
+    /// folder and to start a theme of one's own from the one in use.
+    pub fn theme_picker(&mut self, ui: &mut egui::Ui) {
+        if self.themes.list.is_empty() {
+            self.poll_themes();
+        }
+        let key = self.theme_key().to_string();
+        let shown = self
+            .themes
+            .list
+            .iter()
+            .find(|e| e.key == key)
+            .map_or(key.clone(), |e| e.name.clone());
+        let mut pick = None;
+        egui::ComboBox::from_id_salt("theme-picker")
+            .selected_text(shown)
+            .width(ui.available_width().min(240.0))
+            .show_ui(ui, |ui| {
+                for entry in &self.themes.list {
+                    let hover = match &entry.path {
+                        Some(path) => path.display().to_string(),
+                        None => "Built into Skratch".into(),
+                    };
+                    if ui
+                        .selectable_label(entry.key == key, &entry.name)
+                        .on_hover_text(hover)
+                        .clicked()
+                    {
+                        pick = Some(entry.key.clone());
+                    }
+                }
+            });
+        if let Some(pick) = pick {
+            self.state.theme = pick;
+            self.load_theme();
+        }
+        if let Some(error) = &self.themes.error {
+            ui.label(
+                egui::RichText::new(error)
+                    .small()
+                    .color(Color32::from_rgb(235, 100, 90)),
+            );
+        }
+        if ui
+            .button("Open themes folder")
+            .on_hover_text("Theme files (.toml) placed here show up in the list above.")
+            .clicked()
+        {
+            let dir = self.themes_folder();
+            match std::fs::create_dir_all(&dir) {
+                Ok(()) => style::open_external(dir.as_os_str()),
+                Err(e) => self.message(format!("Cannot make {}: {e}", dir.display())),
+            }
+        }
+        if ui
+            .button("Copy this theme to edit")
+            .on_hover_text("Saves this theme into the themes folder under a new name and switches to it. Edit the file and Skratch restyles every time you save.")
+            .clicked()
+            && let Err(e) = self.copy_theme()
+        {
+            self.message(format!("Cannot copy the theme: {e}"));
+        }
+    }
+
+    /// Writes the theme in use into the themes folder under a new name, and picks the copy.
+    fn copy_theme(&mut self) -> Result<(), String> {
+        let key = self.theme_key().to_string();
+        let entry = self.themes.list.iter().find(|e| e.key == key);
+        let text = match entry.and_then(|e| e.path.as_ref()) {
+            Some(path) => std::fs::read_to_string(path).map_err(|e| e.to_string())?,
+            None => theme::BUILT_IN
+                .iter()
+                .find(|(k, _)| *k == key)
+                .map(|(_, text)| text.to_string())
+                .ok_or("it is not a theme Skratch knows")?,
+        };
+        let name = format!("{} (copy)", entry.map_or(key.as_str(), |e| e.name.as_str()));
+        let dir = self.themes_folder();
+        std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+        let taken = |stem: &str| {
+            dir.join(format!("{stem}.toml")).exists()
+                || theme::BUILT_IN.iter().any(|(k, _)| *k == stem)
+        };
+        let base = format!("{key}-copy");
+        let stem = (1..)
+            .map(|n| match n {
+                1 => base.clone(),
+                n => format!("{base}-{n}"),
+            })
+            .find(|stem| !taken(stem))
+            .unwrap_or(base);
+        let path = dir.join(format!("{stem}.toml"));
+        std::fs::write(&path, renamed(&text, &name)).map_err(|e| e.to_string())?;
+        self.themes.scan(&dir);
+        self.state.theme = stem;
+        self.load_theme();
+        self.message(format!(
+            "Copied to {}. Edit it and Skratch restyles every time you save.",
+            path.display()
+        ));
+        Ok(())
+    }
+
+    /// Paints the theme's backdrop over `rect`, the whole window: a gradient, or a blurred
+    /// cover or picture, dimmed. Nothing for a solid backdrop.
+    pub(super) fn paint_backdrop(&mut self, ui: &egui::Ui, rect: Rect, radius: u8) {
+        let theme = style::theme();
+        let b = &theme.backdrop;
+        if b.kind == BackdropKind::Solid {
+            self.backdrop = Backdrop::default();
+            return;
+        }
+        let now = ui.input(|i| i.time);
+        let source = match b.kind {
+            BackdropKind::Cover => self.current().and_then(|t| t.artwork.clone()),
+            BackdropKind::Image if !b.image.is_empty() => Some(theme.path(&b.image)),
+            _ => None,
+        };
+        let key = source
+            .as_ref()
+            .map(|path| format!("{}|{}|{}", path.display(), b.blur, b.saturation));
+        let backdrop = &mut self.backdrop;
+        if key != backdrop.key {
+            backdrop.key = key.clone();
+            backdrop.rx = None;
+            match (key, source) {
+                (Some(key), Some(path)) => {
+                    let (tx, rx) = mpsc::channel();
+                    let (blur, saturation, wake) = (b.blur, b.saturation, self.wake.clone());
+                    std::thread::spawn(move || {
+                        let _ = tx.send((key, blurred(&path, blur, saturation)));
+                        wake();
+                    });
+                    backdrop.rx = Some(rx);
+                }
+                _ => {
+                    backdrop.previous = backdrop.picture.take();
+                    backdrop.since = now;
+                }
+            }
+        }
+        if let Some(Ok((key, image))) = backdrop.rx.as_ref().map(|rx| rx.try_recv()) {
+            backdrop.rx = None;
+            if backdrop.key.as_ref() == Some(&key) {
+                backdrop.previous = backdrop.picture.take();
+                backdrop.picture = image.map(|image| {
+                    ui.ctx()
+                        .load_texture("backdrop", image, egui::TextureOptions::LINEAR)
+                });
+                backdrop.since = now;
+            }
+        }
+        backdrop.rect = Some(rect);
+        let round = CornerRadius::same(radius);
+        let stops: Vec<Color32> = b.gradient.iter().map(|hex| hex.0).collect();
+        if !stops.is_empty() {
+            if backdrop
+                .gradient
+                .as_ref()
+                .is_none_or(|(old, _)| *old != stops)
+            {
+                let texture = ui.ctx().load_texture(
+                    "backdrop-gradient",
+                    gradient_image(&stops),
+                    egui::TextureOptions::LINEAR,
+                );
+                backdrop.gradient = Some((stops, texture));
+            }
+            if let Some((_, texture)) = &backdrop.gradient {
+                egui::Image::new((texture.id(), rect.size()))
+                    .corner_radius(round)
+                    .paint_at(ui, rect);
+            }
+        }
+        let fade = ((now - backdrop.since) / 0.6).clamp(0.0, 1.0) as f32;
+        if fade < 1.0 {
+            ui.ctx().request_repaint();
+        } else {
+            backdrop.previous = None;
+        }
+        // the old picture stays solid under a new one, and fades out when nothing replaces it
+        let under = if backdrop.picture.is_some() {
+            1.0
+        } else {
+            1.0 - fade
+        };
+        let mut covered = 0.0_f32;
+        for (texture, alpha) in [(&backdrop.previous, under), (&backdrop.picture, fade)] {
+            let Some(texture) = texture else { continue };
+            egui::Image::new((texture.id(), rect.size()))
+                .uv(cover_uv(texture.size_vec2(), rect))
+                .tint(Color32::WHITE.gamma_multiply(alpha))
+                .corner_radius(round)
+                .paint_at(ui, rect);
+            covered = covered.max(alpha);
+        }
+        if covered > 0.0 {
+            let dim = style::alpha(b.dim * covered);
+            ui.painter()
+                .rect_filled(rect, round, Color32::from_black_alpha(dim));
+        }
+    }
+
+    /// Frosted glass over `card`: the backdrop is painted again inside it, hiding the halo's
+    /// sharp rings under the glass, and the halo goes back on top softened.
+    pub(super) fn frost(&self, ui: &egui::Ui, card: Rect, radius: u8) {
+        let soft = style::theme().glass.frost;
+        let Some((centre, discs)) = self.halo_last.as_ref().filter(|_| soft > 0.0) else {
+            return;
+        };
+        let reach = discs.iter().map(|(r, _)| *r).fold(0.0, f32::max) + soft;
+        if card.distance_to_pos(*centre) > reach {
+            return;
+        }
+        let b = &self.backdrop;
+        let window = b.rect.unwrap_or(card);
+        let round = CornerRadius::same(radius);
+        // the part of the window's picture that lies under the card
+        let under = |full: Rect| {
+            let at = |p: egui::Pos2| {
+                let f = (p - window.min) / window.size();
+                full.min + f * full.size()
+            };
+            Rect::from_min_max(at(card.min), at(card.max))
+        };
+        let whole = Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, 1.0));
+        ui.painter().rect_filled(card, round, style::bg());
+        if let Some((_, texture)) = &b.gradient {
+            egui::Image::new((texture.id(), card.size()))
+                .uv(under(whole))
+                .corner_radius(round)
+                .paint_at(ui, card);
+        }
+        if let Some(texture) = b.picture.as_ref().or(b.previous.as_ref()) {
+            egui::Image::new((texture.id(), card.size()))
+                .uv(under(cover_uv(texture.size_vec2(), window)))
+                .corner_radius(round)
+                .paint_at(ui, card);
+            let dim = style::alpha(style::theme().backdrop.dim);
+            ui.painter()
+                .rect_filled(card, round, Color32::from_black_alpha(dim));
+        }
+        let painter = ui.painter().with_clip_rect(card);
+        for &(r, colour) in discs {
+            painter.add(style::soft_disc(*centre, r, soft, colour));
+        }
+    }
+}
+
+/// `text` with its `name = "..."` line (before the first section) saying `name` instead.
+fn renamed(text: &str, name: &str) -> String {
+    let quoted = format!(
+        "name = \"{}\"",
+        name.replace('\\', "\\\\").replace('"', "\\\"")
+    );
+    let mut out = Vec::new();
+    let (mut done, mut in_section) = (false, false);
+    for line in text.lines() {
+        in_section |= line.trim_start().starts_with('[');
+        let key = line.split('=').next().unwrap_or("").trim();
+        if !done && !in_section && key == "name" && line.contains('=') {
+            out.push(quoted.clone());
+            done = true;
+        } else {
+            out.push(line.to_string());
+        }
+    }
+    if !done {
+        out.insert(0, quoted);
+    }
+    out.join("\n") + "\n"
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_copied_theme_gets_its_new_name_and_keeps_the_rest() {
+        let copy = renamed(theme::BUILT_IN[1].1, "Glass \"mine\"");
+        let parsed = theme::parse(&copy).unwrap();
+        assert_eq!(parsed.name, "Glass \"mine\"");
+        let original = theme::parse(theme::BUILT_IN[1].1).unwrap();
+        assert_eq!(parsed.colors, original.colors);
+        // a file without a name gets one at the top
+        assert_eq!(theme::parse(&renamed("[colors]\n", "X")).unwrap().name, "X");
+    }
+}

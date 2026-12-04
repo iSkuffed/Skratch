@@ -93,10 +93,16 @@ fn real_yt_dlp_downloads_local_audio_and_library_indexes_it() {
     for format in [DownloadFormat::Best, DownloadFormat::Mp3] {
         downloader
             .start(DownloadRequest {
-                url: format!("http://{address}/fixture.m4a"),
+                // the generic extractor takes the title from the file name
+                url: format!(
+                    "http://{address}/Juice%20WRLD%20-%20Bad%20Energy%20(Official%20Audio).m4a"
+                ),
                 destination: music.clone(),
                 format,
                 quality: Default::default(),
+                playlist: false,
+                skip: None,
+                clean_titles: true,
             })
             .unwrap();
         let deadline = Instant::now() + Duration::from_secs(30);
@@ -122,6 +128,7 @@ fn real_yt_dlp_downloads_local_audio_and_library_indexes_it() {
                 DownloadEvent::Failed(error) => panic!("actual yt-dlp failed: {error}"),
                 DownloadEvent::Cancelled => panic!("unexpected cancellation"),
                 DownloadEvent::Log(line) => eprintln!("{line}"),
+                other => panic!("playlist event in a single download: {other:?}"),
             }
         }
         let deadline = Instant::now() + Duration::from_secs(2);
@@ -136,6 +143,13 @@ fn real_yt_dlp_downloads_local_audio_and_library_indexes_it() {
     let tracks = library.tracks().unwrap();
     assert_eq!(tracks.len(), 2);
     assert!(tracks.iter().all(|track| track.duration > 0.9));
+    // "Clean up titles" took the artist out of the video title
+    assert!(
+        tracks
+            .iter()
+            .all(|track| track.title == "Bad Energy" && track.artist == "Juice WRLD"),
+        "{tracks:?}"
+    );
     assert!(!std::fs::read_dir(&music).unwrap().any(|entry| {
         entry
             .unwrap()

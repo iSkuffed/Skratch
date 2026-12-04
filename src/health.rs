@@ -17,16 +17,19 @@ pub enum Problem {
     NoiseInTitle,
     /// The title is the file's name, with its numbering still on it ("01 - Song").
     NumberInTitle,
+    /// The title is a video's: the artist in it ("Artist - Song"), or credits after a "|".
+    VideoTitle,
 }
 
 impl Problem {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::NoArtist,
         Self::NoAlbum,
         Self::NoYear,
         Self::NoTrackNumber,
         Self::NoiseInTitle,
         Self::NumberInTitle,
+        Self::VideoTitle,
     ];
 
     pub fn label(self) -> &'static str {
@@ -37,6 +40,7 @@ impl Problem {
             Self::NoTrackNumber => "no track number",
             Self::NoiseInTitle => "filler in the title",
             Self::NumberInTitle => "number in the title",
+            Self::VideoTitle => "video title",
         }
     }
 }
@@ -127,6 +131,11 @@ pub fn problems(track: &Track) -> Vec<Problem> {
     {
         found.push(Problem::NumberInTitle);
     }
+    if tagparse::clean_video_title(&track.title, &track.artist)
+        .is_some_and(|clean| clean.artist.is_some() || track.title.contains('|'))
+    {
+        found.push(Problem::VideoTitle);
+    }
     found
 }
 
@@ -202,6 +211,8 @@ mod tests {
         bare.track_number = None;
         assert_eq!(problems(&bare).len(), 6);
         assert!(problems(&track("The Band", "Invented Song", "Album", 100.0)).is_empty());
+        let video = track("Channel", "The Band - Invented Song", "Album", 100.0);
+        assert_eq!(problems(&video), vec![Problem::VideoTitle]);
         let mut single = track("The Band", "Invented Song", SINGLES, 100.0);
         single.track_number = None;
         assert!(problems(&single).is_empty());

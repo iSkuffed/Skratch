@@ -172,7 +172,7 @@ impl Skratch {
                 Align2::CENTER_CENTER,
                 text,
                 FontId::proportional(14.0),
-                style::CREAM_DIM,
+                style::cream_dim(),
             );
         }
     }
@@ -229,7 +229,8 @@ impl Skratch {
                     {
                         self.enter_video(ui.input(|i| i.time));
                     }
-                    ui.checkbox(
+                    style::checkbox(
+                        ui,
                         &mut self.state.video.auto_open,
                         "Open videos here when they start",
                     );
@@ -308,12 +309,7 @@ impl Skratch {
                 egui::Frame::popup(ui.style()).show(ui, |ui| {
                     ui.set_width((rect.width() - 80.0).clamp(280.0, 900.0));
                     ui.label(
-                        egui::RichText::new(format!(
-                            "{}  -  {}",
-                            track.title,
-                            super::display(&track.artist, "Unknown artist")
-                        ))
-                        .color(style::CREAM_DIM),
+                        egui::RichText::new(super::now_line(&track)).color(style::cream_dim()),
                     );
                     self.video_seek_bar(ui);
                     ui.horizontal(|ui| {
@@ -343,7 +339,7 @@ impl Skratch {
         let track = Rect::from_center_size(bar.center(), vec2(bar.width(), 4.0));
         let fraction = (self.state.position / self.duration.max(1.0)).clamp(0.0, 1.0) as f32;
         let painter = ui.painter();
-        painter.rect_filled(track, 2.0, style::RAISED);
+        painter.rect_filled(track, 2.0, style::raised());
         painter.rect_filled(
             track.with_max_x(track.left() + track.width() * fraction),
             2.0,
@@ -357,7 +353,7 @@ impl Skratch {
             painter.circle_filled(
                 pos2(at.x.clamp(bar.left(), bar.right()), bar.center().y),
                 5.0,
-                style::CREAM,
+                style::cream(),
             );
             if response.clicked() || response.drag_stopped() {
                 self.perform(Action::Seek(f64::from(target) * self.duration));

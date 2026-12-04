@@ -235,6 +235,8 @@ pub struct Effects {
     /// Pages and the Now playing views fade in, cards stagger in, covers crossfade and
     /// play/pause morphs.
     pub transitions: bool,
+    /// A soft glow in the song's colour around the record or cover that swells with the bass.
+    pub halo: bool,
 }
 
 impl Default for Effects {
@@ -245,6 +247,7 @@ impl Default for Effects {
             scratch: true,
             seek_life: true,
             transitions: true,
+            halo: true,
         }
     }
 }
@@ -332,6 +335,15 @@ pub struct SavedState {
     pub download_format: skratch::download::DownloadFormat,
     /// How sharp a downloaded video may be.
     pub download_quality: skratch::download::VideoQuality,
+    /// A playlist link downloads every item, not just the first.
+    pub download_playlist: bool,
+    /// ...and the items also become a playlist in Skratch, named like the original.
+    pub download_make_playlist: bool,
+    /// ...and leaves out the items whose files are already in the library.
+    pub download_skip_known: bool,
+    /// Keeps a download's video title and channel as its tags; off, they are cleaned up into
+    /// song and artist (stored inverted so that an old save gets the cleanup).
+    pub download_keep_titles: bool,
     pub video: VideoSettings,
     /// Tracks start on a single click unless this is set.
     pub double_click: bool,
@@ -376,6 +388,57 @@ pub struct SavedState {
     pub effects: Effects,
     pub visualizer: Visualizer,
     pub look: Look,
+    /// The theme in use: its file name without `.toml`. Empty means Skratch Classic.
+    pub theme: String,
+    /// The category last open on the Settings page.
+    pub settings_page: SettingsPage,
+    /// What the user picked for each theme's own settings, by theme key; what is not here
+    /// comes from the theme file.
+    pub theme_options: std::collections::BTreeMap<String, ThemeOptions>,
+}
+
+/// One theme's settings as the user picked them (see `theme::Options`).
+#[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ThemeOptions {
+    pub now_playing_art: Option<crate::theme::Art>,
+}
+
+/// A category of the Settings page.
+#[derive(Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum SettingsPage {
+    #[default]
+    General,
+    Lyrics,
+    Suggestions,
+    Playback,
+    Appearance,
+    Library,
+    About,
+}
+
+impl SettingsPage {
+    pub const ALL: [Self; 7] = [
+        Self::General,
+        Self::Lyrics,
+        Self::Suggestions,
+        Self::Playback,
+        Self::Appearance,
+        Self::Library,
+        Self::About,
+    ];
+
+    pub fn title(self) -> &'static str {
+        match self {
+            Self::General => "General",
+            Self::Lyrics => "Lyrics & online",
+            Self::Suggestions => "Suggestions",
+            Self::Playback => "Playback",
+            Self::Appearance => "Appearance",
+            Self::Library => "Library & folders",
+            Self::About => "About",
+        }
+    }
 }
 
 impl SavedState {

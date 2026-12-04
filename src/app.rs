@@ -14,6 +14,7 @@ use skratch::{
     online::{self, Candidate},
     player::{EQ_BANDS, Player, PlayerEvent},
     queue::Repeat,
+    rtl::rtl_display,
     tagparse::{self, Parsed},
     tools,
 };
@@ -29,9 +30,11 @@ mod listen;
 mod lyricview;
 mod photos;
 mod playing;
+mod settings;
 mod setup;
 mod shell;
 mod suggest;
+mod themes;
 mod tidyrow;
 mod video;
 mod visualizer;
@@ -64,6 +67,7 @@ enum View {
     Playing,
     Downloads,
     Tidy,
+    Settings,
     Playlist(usize),
 }
 impl View {
@@ -76,6 +80,7 @@ impl View {
             Self::Playing => "▶",
             Self::Downloads => "⬇",
             Self::Tidy => "🔧",
+            Self::Settings => "⚙",
             Self::Playlist(_) => "♫",
         }
     }
@@ -88,6 +93,7 @@ impl View {
             Self::Playing => "Now playing",
             Self::Downloads => "Downloads",
             Self::Tidy => "Tidy up",
+            Self::Settings => "Settings",
             Self::Playlist(_) => "Playlist",
         }
     }
@@ -206,6 +212,19 @@ enum Action {
     Eq([f32; 10]),
 }
 
+/// What a playlist download has put in the folder so far.
+struct DownloadList {
+    /// The tracks become a playlist in Skratch when it ends.
+    make: bool,
+    paths: Vec<PathBuf>,
+    /// The item being fetched and the size of the list.
+    item: Option<(u32, u32)>,
+    last_rescan: Option<Instant>,
+    /// Set when the run is over: the playlist's name, its items in order (as file names without
+    /// the extension) and when. The playlist is made once the library lists the files.
+    done: Option<(String, Vec<String>, Instant)>,
+}
+
 pub struct Skratch {
     service: service::Service,
     tracks: Vec<Track>,
@@ -248,6 +267,8 @@ pub struct Skratch {
     download_url: String,
     download_status: String,
     download_log: std::collections::VecDeque<String>,
+    /// The playlist download in progress, or finished and waiting for the library to list it.
+    download_list: Option<DownloadList>,
     select_mode: bool,
     /// The ticked songs belong to a dialog opened from a menu (select mode itself is off): they
     /// are let go once it closes.
@@ -269,7 +290,19 @@ pub struct Skratch {
     accent_applied: Color32,
     /// The page colour last given to egui, which follows the accent when `look.mood` is on.
     panel_applied: Color32,
-    fonts_applied: bool,
+    /// The body-font switch and theme fonts last installed.
+    fonts_applied: (bool, crate::theme::Fonts),
+    /// `theme::generation()` when the style was last set.
+    theme_applied: u64,
+    themes: themes::Themes,
+    backdrop: themes::Backdrop,
+    /// A place kept just above the backdrop, under the panels, for the record's glow in
+    /// themes that show it through their glass. Filled in by the Now playing page.
+    halo_slot: Option<egui::layers::ShapeIdx>,
+    /// The halo drawn this frame and last frame, as its centre and (radius, colour) discs. The
+    /// glass panels are drawn before the page, so they frost last frame's.
+    halo_now: Option<(egui::Pos2, Vec<(f32, Color32)>)>,
+    halo_last: Option<(egui::Pos2, Vec<(f32, Color32)>)>,
     grain: egui::TextureHandle,
     spin: f32,
     spin_speed: f32,
@@ -321,7 +354,7 @@ impl Skratch {
     pub fn new(cc: &eframe::CreationContext<'_>, data_dir: PathBuf) -> Self {
         let ctx = cc.egui_ctx.clone();
         let wake: Arc<dyn Fn() + Send + Sync> = Arc::new(move || ctx.request_repaint());
-        style::apply(&cc.egui_ctx, style::ACCENT, style::PANEL);
+        style::apply(&cc.egui_ctx, style::accent(), style::panel());
         let state_path = data_dir.join("player.json");
         let mut messages = Vec::new();
         let state = match SavedState::load(&state_path) {
@@ -350,8 +383,8 @@ impl Skratch {
             }
         };
         let mut state = state;
-        let fonts_applied = state.look.fonts;
-        style::fonts(&cc.egui_ctx, fonts_applied);
+        let fonts_applied = (state.look.fonts, style::theme().fonts.clone());
+        style::fonts(&cc.egui_ctx, fonts_applied.0);
         if state.tag_pattern.trim().is_empty() {
             state.tag_pattern = tagparse::DEFAULT_PATTERN.into();
         }
@@ -381,6 +414,7 @@ impl Skratch {
             download_url: String::new(),
             download_status: String::new(),
             download_log: std::collections::VecDeque::new(),
+            download_list: None,
             wake: wake.clone(),
             playing: false,
             loaded: false,
@@ -416,10 +450,16 @@ impl Skratch {
             cover: None,
             fetch: None,
             logo: style::load_logo(&cc.egui_ctx),
-            accent: style::ACCENT,
-            accent_applied: style::ACCENT,
-            panel_applied: style::PANEL,
+            accent: style::accent(),
+            accent_applied: style::accent(),
+            panel_applied: style::panel(),
             fonts_applied,
+            theme_applied: crate::theme::generation(),
+            themes: Default::default(),
+            backdrop: Default::default(),
+            halo_slot: None,
+            halo_now: None,
+            halo_last: None,
             grain: style::grain_texture(&cc.egui_ctx),
             spin: 0.0,
             spin_speed: 0.0,
@@ -453,13 +493,14 @@ impl Skratch {
             excluded: Vec::new(),
         };
         app.refresh_tools();
+        app.start_themes();
         app
     }
 
     /// `base` with a hint of the cover's colour, unless the mood tint is off.
     fn mood(&self, base: Color32, amount: f32) -> Color32 {
         if self.state.look.mood {
-            style::tint(base, self.accent, amount)
+            style::tint(base, self.accent, amount * style::theme().effects.mood)
         } else {
             base
         }
@@ -828,6 +869,8 @@ impl Skratch {
     /// Takes in what the library worker, the downloader and the folder picker have sent. Also
     /// run by the watcher while the window is minimised, so snapshots never pile up unread.
     fn drain_events(&mut self) {
+        // the library listed its files again
+        let mut fresh = false;
         while let Ok(event) = self.service.events.try_recv() {
             match event {
                 Event::Busy(value) => {
@@ -850,6 +893,7 @@ impl Skratch {
                     }
                 }
                 Event::Snapshot(sources, tracks) => {
+                    fresh = true;
                     self.sources = sources;
                     self.tracks = tracks;
                     self.art.invalidate_changed();
@@ -881,12 +925,72 @@ impl Skratch {
                     self.download_status = format!("Saved {}", path.display());
                     self.command(Command::Rescan);
                 }
-                DownloadEvent::Failed(error) => {
-                    self.download_status = format!("Download failed: {error}")
+                DownloadEvent::Item { index, total } => {
+                    if let Some(list) = &mut self.download_list {
+                        list.item = Some((index, total));
+                    }
                 }
-                DownloadEvent::Cancelled => self.download_status = "Download cancelled.".into(),
+                DownloadEvent::Track { path, .. } => {
+                    if let Some(list) = &mut self.download_list {
+                        list.paths.push(path);
+                        // every few seconds, so the songs appear while the rest still come
+                        let due = list
+                            .last_rescan
+                            .is_none_or(|at| at.elapsed() > Duration::from_secs(4));
+                        if due {
+                            list.last_rescan = Some(Instant::now());
+                            self.command(Command::Rescan);
+                        }
+                    }
+                }
+                DownloadEvent::PlaylistDone {
+                    saved,
+                    total,
+                    skipped,
+                    title,
+                    ids,
+                } => {
+                    let name = if title.is_empty() {
+                        "the playlist".to_owned()
+                    } else {
+                        format!("\u{201c}{title}\u{201d}")
+                    };
+                    let songs = |n: usize| format!("{n} {}", if n == 1 { "song" } else { "songs" });
+                    let missing = total.saturating_sub(saved + skipped);
+                    let mut status = if saved == 0 && skipped > 0 {
+                        format!(
+                            "Nothing new in {name}: all {} are already in your library.",
+                            songs(skipped)
+                        )
+                    } else {
+                        format!("Saved {} from {name}.", songs(saved))
+                    };
+                    if saved > 0 && skipped > 0 {
+                        status.push_str(&format!(" {skipped} were already in your library."));
+                    }
+                    if missing > 0 {
+                        status.push_str(&format!(" {missing} could not be downloaded."));
+                    }
+                    self.download_status = status;
+                    if saved > 0 {
+                        self.command(Command::Rescan);
+                    }
+                    match self.download_list.as_mut() {
+                        Some(list) if list.make => list.done = Some((title, ids, Instant::now())),
+                        _ => self.download_list = None,
+                    }
+                }
+                DownloadEvent::Failed(error) => {
+                    self.download_status = format!("Download failed: {error}");
+                    self.end_download_list();
+                }
+                DownloadEvent::Cancelled => {
+                    self.download_status = "Download cancelled.".into();
+                    self.end_download_list();
+                }
             }
         }
+        self.settle_download_list(fresh);
         if let Some(rx) = self.folder_rx.as_ref() {
             match rx.try_recv() {
                 Ok(path) => {
@@ -1035,20 +1139,65 @@ impl Skratch {
         });
     }
 
+    /// Switches the main area to another page, dropping the selection.
+    fn show_view(&mut self, view: View) {
+        self.view = view;
+        self.selected_group = None;
+        self.selected.clear();
+        self.rebuild();
+    }
+
     fn sidebar(&mut self, ui: &mut egui::Ui) {
-        let frame = Frame::side_top_panel(ui.style())
-            .fill(self.mood(style::SIDEBAR, 0.05))
-            .inner_margin(Margin::same(14));
-        egui::SidePanel::left("library-sidebar")
-            .default_width(215.0)
-            .width_range(190.0..=300.0)
+        let theme = style::theme();
+        let fill = self.mood(style::sidebar(), 0.05);
+        let floating = theme.layout.floating_panels;
+        let left = theme.layout.sidebar == crate::theme::Side::Left;
+        // a floating sidebar is a card inset from the window's edge and from the player bar
+        let gap = if floating {
+            theme.layout.panel_gap
+        } else {
+            0.0
+        };
+        let radius = if floating {
+            theme.shape.panel_radius
+        } else {
+            0
+        };
+        let card = if floating || theme.glass.enabled {
+            style::glass_frame(fill, CornerRadius::same(radius))
+        } else {
+            Frame::side_top_panel(ui.style()).fill(fill)
+        }
+        .inner_margin(Margin::same(14));
+        let g = gap as i8;
+        let margin = Margin {
+            left: if left { g } else { 0 },
+            right: if left { 0 } else { g },
+            top: 0,
+            bottom: g,
+        };
+        let (frame, card) = style::panel_frames(card, margin, floating);
+        let panel = if left {
+            egui::SidePanel::left("library-sidebar")
+        } else {
+            egui::SidePanel::right("library-sidebar")
+        };
+        panel
+            .default_width(215.0 + gap)
+            .width_range(190.0 + gap..=300.0 + gap)
+            .show_separator_line(!floating)
             .frame(frame)
             .show_inside(ui, |ui| {
-                // a short window or screen would otherwise cut the lower entries off
-                style::scroll()
-                    .id_salt("sidebar-scroll")
-                    .auto_shrink([false, false])
-                    .show(ui, |ui| self.sidebar_entries(ui));
+                style::in_card(ui, card, |ui| {
+                    let card = ui.max_rect().expand(14.0);
+                    self.frost(ui, card, radius);
+                    style::glass_shine(ui.painter(), card, f32::from(radius));
+                    // a short window or screen would otherwise cut the lower entries off
+                    style::scroll()
+                        .id_salt("sidebar-scroll")
+                        .auto_shrink([false, false])
+                        .show(ui, |ui| self.sidebar_entries(ui));
+                });
             });
     }
 
@@ -1063,6 +1212,7 @@ impl Skratch {
             View::Playing,
             View::Downloads,
             View::Tidy,
+            View::Settings,
         ] {
             if ui
                 .selectable_label(
@@ -1071,10 +1221,7 @@ impl Skratch {
                 )
                 .clicked()
             {
-                self.view = view;
-                self.selected_group = None;
-                self.selected.clear();
-                self.rebuild();
+                self.show_view(view);
             }
         }
         section(ui, "PLAYLISTS", true);
@@ -1161,7 +1308,7 @@ impl Skratch {
             self.source_text.clear();
         }
         section(ui, "LIBRARY", true);
-        ui.label(RichText::new(format!("{} tracks", self.tracks.len())).color(style::CREAM));
+        ui.label(RichText::new(format!("{} tracks", self.tracks.len())).color(style::cream()));
         // Quick background rescans would otherwise flash the spinner and shift the layout.
         let busy_delay = std::time::Duration::from_millis(300);
         let slow = self.busy_since.is_some_and(|t| t.elapsed() > busy_delay);
@@ -1186,71 +1333,21 @@ impl Skratch {
                 .weak(),
         );
         section(ui, "SETTINGS", true);
-        ui.checkbox(&mut self.state.double_click, "Double-click to play")
-            .on_hover_text("Off: a single click starts a track.");
-        ui.checkbox(&mut self.state.lyrics_online, "Look up lyrics online")
-            .on_hover_text("Missing lyrics are fetched from lrclib.net, which is sent the artist, title, album and length.");
-        let mut fallback = !self.state.lyrics_no_fallback;
-        ui.add_enabled(
-            self.state.lyrics_online,
-            egui::Checkbox::new(&mut fallback, "Also try NetEase Cloud Music"),
-        )
-        .on_hover_text("When lrclib.net has nothing or is down, music.163.com is asked with the artist, title and length.");
-        self.state.lyrics_no_fallback = !fallback;
-        ui.add_enabled(
-            self.state.lyrics_online,
-            egui::Checkbox::new(&mut self.state.lyrics_genius, "Also try Genius (plain text)"),
-        )
-        .on_hover_text("Last, when the others have nothing: genius.com is asked with the artist and title and its song page is read for the words. Plain lyrics only, no timing. Genius's terms do not allow automated use, so this is off until you switch it on.");
-        ui.checkbox(&mut self.state.cover_genius, "Also look for covers on Genius")
-            .on_hover_text("Cover searches (the Find cover online window and suggested covers) also ask genius.com for album covers, with the artist and album. Genius's terms do not allow automated use, so this is off until you switch it on. Covers from it are labelled Genius.");
-        ui.checkbox(&mut self.state.artist_photos, "Artist photos on the Artists page")
-            .on_hover_text("Each artist's name is sent to Deezer, which answers with a picture; the pictures are kept in Skratch's own data and never touch your music folders. Off until you switch it on.");
-        ui.checkbox(&mut self.state.lyrics_embed, "Save lyrics into song files")
-            .on_hover_text("Once a song has been played through, and when you look lyrics up for many songs, the lyrics Skratch holds for it are also written into the audio file's own tags. This changes your files, so it is off until you switch it on.");
-        let mut suggest = !self.state.suggest_off;
-        ui.checkbox(&mut suggest, "Suggest fixes for songs")
-            .on_hover_text("Songs missing an album, year, track number or cover are looked up on MusicBrainz, iTunes and the Cover Art Archive, which are sent the artist, title and length. A card on Now playing offers what turns up; nothing changes until you press Apply, and then the tags and cover are written into the song's file.");
-        self.state.suggest_off = !suggest;
-        let mut sweep = !self.state.suggest_sweep_off;
-        ui.add_enabled(
-            suggest,
-            egui::Checkbox::new(&mut sweep, "Also check other songs in the background"),
-        )
-        .on_hover_text(format!(
-            "One song at a time, the one lined up next first, so the card is ready when it starts. {} looked up so far this time.",
-            self.suggest.looked_up
-        ));
-        self.state.suggest_sweep_off = !sweep;
+        for toggle in settings::SIDEBAR {
+            self.check(ui, toggle);
+        }
         ui.collapsing("Playback", |ui| self.playback_settings(ui));
         ui.collapsing("Effects", |ui| {
-            let effects = &mut self.state.effects;
-            ui.checkbox(&mut effects.animations, "Animations")
-                .on_hover_text("Master switch for everything below.");
-            ui.add_enabled_ui(effects.animations, |ui| {
-                ui.checkbox(&mut effects.needle, "Moving tonearm")
-                    .on_hover_text("It drops with a bounce, creeps inward as the song plays and lifts while you seek.");
-                ui.checkbox(&mut effects.scratch, "Scratch the record")
-                    .on_hover_text("Dragging the seek bar turns the record.");
-                ui.checkbox(&mut effects.seek_life, "Lively seek bar")
-                    .on_hover_text("Playhead glow, bars that follow the bass, and the time under the pointer.");
-                ui.checkbox(&mut effects.transitions, "Transitions")
-                    .on_hover_text("Pages and the Now playing views fade in, cards rise in, covers crossfade and play/pause morphs.");
-            });
+            for toggle in &settings::EFFECTS {
+                self.check(ui, toggle);
+            }
         });
         ui.collapsing("Look", |ui| {
-            let look = &mut self.state.look;
-            ui.checkbox(&mut look.mood, "Tint with the cover")
-                .on_hover_text(
-                    "Panels and the page background take a little of the playing cover's colour.",
-                );
-            ui.checkbox(&mut look.depth, "Shadows and edges")
-                .on_hover_text("Soft shadows under covers and a light edge on the player bar.");
-            ui.checkbox(&mut look.grain, "Film grain").on_hover_text(
-                "A faint noise over everything; it hides banding in dark gradients.",
-            );
-            ui.checkbox(&mut look.fonts, "DM Sans and DM Serif")
-                .on_hover_text("Off: egui's default typeface.");
+            self.theme_picker(ui);
+            ui.add_space(4.0);
+            for toggle in &settings::LOOK {
+                self.check(ui, toggle);
+            }
         });
         if ui.button("Run setup again").clicked() {
             self.open_setup(false);
@@ -1318,7 +1415,12 @@ impl Skratch {
                     .and_then(|path| self.art.accent(path))
                     .unwrap_or_else(|| style::seed_color(&format!("{}{}", t.artist, t.album))),
             },
-            None => style::ACCENT,
+            None => style::accent(),
+        };
+        let target = if style::theme().colors.follow_cover {
+            target
+        } else {
+            style::accent()
         };
         self.accent = self.accent.lerp_to_gamma(target, 1.0 - (-6.0 * dt).exp());
         let close = |a: Color32, b: Color32| {
@@ -1331,15 +1433,23 @@ impl Skratch {
         if close(self.accent, target) {
             self.accent = target;
         }
-        if self.state.look.fonts != self.fonts_applied {
-            self.fonts_applied = self.state.look.fonts;
-            style::fonts(ctx, self.fonts_applied);
+        let fonts = (self.state.look.fonts, style::theme().fonts.clone());
+        if fonts != self.fonts_applied {
+            self.fonts_applied = fonts;
+            for error in style::fonts(ctx, self.fonts_applied.0) {
+                self.message(format!("Theme font not used: {error}"));
+            }
         }
-        let panel = self.mood(style::PANEL, 0.04);
-        if self.accent != self.accent_applied || panel != self.panel_applied {
+        let panel = self.mood(style::panel(), 0.04);
+        let generation = crate::theme::generation();
+        if self.accent != self.accent_applied
+            || panel != self.panel_applied
+            || generation != self.theme_applied
+        {
             style::apply(ctx, self.accent, panel);
             self.accent_applied = self.accent;
             self.panel_applied = panel;
+            self.theme_applied = generation;
             ctx.request_repaint();
         }
         if self.spin_speed > 0.005
@@ -1354,24 +1464,27 @@ impl Skratch {
         let scratch = self
             .scratch_at
             .map(|at| (ui.input(|i| i.time) - at) as f32 / style::SCRATCH_SECS);
-        let now = self
-            .current()
-            .map(|t| format!("{}  -  {}", t.title, display(&t.artist, "Unknown artist")))
-            .unwrap_or_default();
+        let now = self.current().map(now_line).unwrap_or_default();
         let frame = Frame::new()
-            .fill(self.mood(style::TITLE, 0.05))
+            .fill(self.mood(style::title(), 0.05))
             .corner_radius(CornerRadius {
                 nw: radius,
                 ne: radius,
                 sw: 0,
                 se: 0,
             });
-        egui::TopBottomPanel::top("titlebar")
+        let settings_open = self.view == View::Settings;
+        let gear = egui::TopBottomPanel::top("titlebar")
             .exact_height(44.0)
+            .show_separator_line(!style::theme().layout.floating_panels)
             .frame(frame)
             .show_inside(ui, |ui| {
-                style::title_bar(ui, &self.logo, self.accent, &now, scratch)
-            });
+                style::title_bar(ui, &self.logo, self.accent, &now, scratch, settings_open)
+            })
+            .inner;
+        if gear {
+            self.show_view(View::Settings);
+        }
     }
 
     /// How far the new cover has faded in (0 to 1), and the previous cover's texture and backdrop
@@ -1410,235 +1523,273 @@ impl Skratch {
         });
         let (art_mix, old_art, old_glow) = self.crossfade(ui.ctx());
         let progress = (self.state.position / self.duration.max(1.0)).clamp(0.0, 1.0) as f32;
-        let frame = Frame::new()
-            .fill(self.mood(style::BAR, 0.06))
-            .inner_margin(Margin::symmetric(18, 10))
-            .corner_radius(CornerRadius {
+        let theme = style::theme();
+        let floating = theme.layout.floating_panels;
+        // floating, the bar is a card of its own, inset from the window's edges
+        let gap = if floating {
+            theme.layout.panel_gap
+        } else {
+            0.0
+        };
+        let round = if floating {
+            CornerRadius::same(theme.shape.player_radius)
+        } else {
+            CornerRadius {
                 nw: 0,
                 ne: 0,
                 sw: radius,
                 se: radius,
-            });
+            }
+        };
+        let fill = self.mood(style::bar(), 0.06);
+        let card = if floating || theme.glass.enabled {
+            style::glass_frame(fill, round)
+        } else {
+            Frame::new().fill(fill).corner_radius(round)
+        }
+        .inner_margin(Margin::symmetric(18, 10));
+        let g = gap as i8;
+        let margin = Margin {
+            left: g,
+            right: g,
+            top: 0,
+            bottom: g,
+        };
+        let (frame, card) = style::panel_frames(card, margin, floating);
         let panel = egui::TopBottomPanel::bottom("player")
-            .exact_height(136.0)
+            .exact_height(136.0 + gap)
+            .show_separator_line(!floating)
             .frame(frame)
             .show_inside(ui, |ui| {
-                // the playing cover, shrunk and stretched over the whole bar
-                let bar = ui.max_rect().expand2(egui::vec2(18.0, 10.0));
-                let round = CornerRadius {
-                    nw: 0,
-                    ne: 0,
-                    sw: radius,
-                    se: radius,
-                };
-                match glow {
-                    Some(glow) => {
-                        egui::Image::new((glow, bar.size()))
-                            .tint(Color32::from_white_alpha((70.0 * art_mix) as u8))
-                            .corner_radius(round)
-                            .paint_at(ui, bar);
-                        if let Some(old) = old_glow {
-                            egui::Image::new((old, bar.size()))
-                                .tint(Color32::from_white_alpha((70.0 * (1.0 - art_mix)) as u8))
+                style::in_card(ui, card, |ui| {
+                    // the playing cover, shrunk and stretched over the whole bar
+                    let bar = ui.max_rect().expand2(egui::vec2(18.0, 10.0));
+                    self.frost(ui, bar, round.nw);
+                    let mood = theme.effects.mood;
+                    match glow {
+                        Some(glow) => {
+                            egui::Image::new((glow, bar.size()))
+                                .tint(Color32::from_white_alpha((70.0 * mood * art_mix) as u8))
                                 .corner_radius(round)
                                 .paint_at(ui, bar);
+                            if let Some(old) = old_glow {
+                                egui::Image::new((old, bar.size()))
+                                    .tint(Color32::from_white_alpha(
+                                        (70.0 * mood * (1.0 - art_mix)) as u8,
+                                    ))
+                                    .corner_radius(round)
+                                    .paint_at(ui, bar);
+                            }
                         }
+                        // no cover: wash the bar with the track's own colour instead
+                        None if track.is_some() => {
+                            ui.painter()
+                                .rect_filled(bar, round, label.gamma_multiply(0.08 * mood));
+                        }
+                        None => {}
                     }
-                    // no cover: wash the bar with the track's own colour instead
-                    None if track.is_some() => {
-                        ui.painter()
-                            .rect_filled(bar, round, label.gamma_multiply(0.08));
-                    }
-                    None => {}
-                }
-                ui.horizontal(|ui| {
-                    let (rect, response) =
-                        ui.allocate_exact_size(egui::vec2(160.0, 112.0), egui::Sense::click());
-                    let response = response
-                        .on_hover_cursor(egui::CursorIcon::PointingHand)
-                        .on_hover_text("Open Now playing  (right-click for options)");
-                    if response.clicked() {
-                        self.view = View::Playing;
-                        self.selected_group = None;
-                        self.selected.clear();
-                        self.rebuild();
-                    }
-                    if let Some(track) = &track {
-                        egui::Popup::context_menu(&response)
-                            .show(|ui| self.track_actions(ui, &[track.id], true));
-                    }
-                    let center = egui::pos2(rect.left() + 56.0, rect.center().y);
-                    style::record_fading(
-                        ui.painter(),
-                        center,
-                        52.0,
-                        art,
-                        old_art.map(|id| (id, 1.0 - art_mix)),
-                        label,
-                        self.spin,
-                    );
-                    style::tonearm(
-                        ui.painter(),
-                        egui::pos2(rect.left() + 148.0, rect.top() + 2.0),
-                        self.arm,
-                        progress,
-                        accent,
-                        1.0,
-                    );
-                    ui.add_space(6.0);
-                    ui.vertical(|ui| {
-                        ui.horizontal(|ui| {
-                            ui.vertical(|ui| {
-                                ui.add(
-                                    egui::Label::new(
+                    style::glass_shine(ui.painter(), bar, f32::from(round.nw));
+                    ui.horizontal(|ui| {
+                        let (rect, response) =
+                            ui.allocate_exact_size(egui::vec2(160.0, 112.0), egui::Sense::click());
+                        let response = response
+                            .on_hover_cursor(egui::CursorIcon::PointingHand)
+                            .on_hover_text("Open Now playing  (right-click for options)");
+                        if response.clicked() {
+                            self.view = View::Playing;
+                            self.selected_group = None;
+                            self.selected.clear();
+                            self.rebuild();
+                        }
+                        if let Some(track) = &track {
+                            egui::Popup::context_menu(&response)
+                                .show(|ui| self.track_actions(ui, &[track.id], true));
+                        }
+                        let center = egui::pos2(rect.left() + 56.0, rect.center().y);
+                        style::record_fading(
+                            ui.painter(),
+                            center,
+                            52.0,
+                            art,
+                            old_art.map(|id| (id, 1.0 - art_mix)),
+                            label,
+                            self.spin,
+                        );
+                        style::tonearm(
+                            ui.painter(),
+                            egui::pos2(rect.left() + 148.0, rect.top() + 2.0),
+                            self.arm,
+                            progress,
+                            accent,
+                            1.0,
+                        );
+                        ui.add_space(6.0);
+                        ui.vertical(|ui| {
+                            ui.horizontal(|ui| {
+                                ui.vertical(|ui| {
+                                    ui.add(
+                                        egui::Label::new(
+                                            RichText::new(
+                                                track
+                                                    .as_ref()
+                                                    .map(|t| rtl_display(&t.title))
+                                                    .unwrap_or("Choose something to play".into()),
+                                            )
+                                            .size(19.0)
+                                            .strong()
+                                            .color(style::cream()),
+                                        )
+                                        .truncate(),
+                                    );
+                                    ui.label(
                                         RichText::new(
                                             track
                                                 .as_ref()
-                                                .map(|t| t.title.as_str())
-                                                .unwrap_or("Choose something to play"),
+                                                .map(|t| shown(&t.artist, "Unknown artist"))
+                                                .unwrap_or("Skratch".into()),
                                         )
-                                        .size(19.0)
-                                        .strong()
-                                        .color(style::CREAM),
-                                    )
-                                    .truncate(),
-                                );
-                                ui.label(
-                                    RichText::new(
-                                        track
-                                            .as_ref()
-                                            .map(|t| display(&t.artist, "Unknown artist"))
-                                            .unwrap_or("Skratch"),
-                                    )
-                                    .size(14.0)
-                                    .color(accent),
+                                        .size(14.0)
+                                        .color(accent),
+                                    );
+                                });
+                                ui.with_layout(
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        ui.spacing_mut().slider_width = 110.0;
+                                        let mut volume = self.state.volume;
+                                        let slider = ui.add(
+                                            egui::Slider::new(&mut volume, 0.0..=100.0)
+                                                .text("Volume"),
+                                        );
+                                        // scroll wheel: about 2 points per notch
+                                        let wheel = if slider.hovered() {
+                                            ui.input(|i| i.raw_scroll_delta.y)
+                                        } else {
+                                            0.0
+                                        };
+                                        if wheel != 0.0 {
+                                            volume = (volume + f64::from(wheel) / 40.0)
+                                                .clamp(0.0, 100.0);
+                                        }
+                                        if slider.changed() || wheel != 0.0 {
+                                            self.action = Some(Action::Volume(volume));
+                                        }
+                                        self.eq_button(ui);
+                                        self.sleep_button(ui);
+                                    },
                                 );
                             });
-                            ui.with_layout(
-                                egui::Layout::right_to_left(egui::Align::Center),
+                            ui.add_space(4.0);
+                            let layout = egui::Layout::left_to_right(egui::Align::Center);
+                            ui.allocate_ui_with_layout(
+                                egui::vec2(ui.available_width(), 46.0),
+                                layout,
                                 |ui| {
-                                    ui.spacing_mut().slider_width = 110.0;
-                                    let mut volume = self.state.volume;
-                                    let slider = ui.add(
-                                        egui::Slider::new(&mut volume, 0.0..=100.0).text("Volume"),
-                                    );
-                                    // scroll wheel: about 2 points per notch
-                                    let wheel = if slider.hovered() {
-                                        ui.input(|i| i.raw_scroll_delta.y)
+                                    ui.spacing_mut().item_spacing.x = 4.0;
+                                    let shuffle = self.state.queue.shuffle;
+                                    if style::toggle_button(
+                                        ui,
+                                        style::Toggle::Shuffle,
+                                        30.0,
+                                        shuffle.then_some(accent),
+                                    )
+                                    .on_hover_text(if shuffle {
+                                        "Shuffle: on"
                                     } else {
-                                        0.0
+                                        "Shuffle: off"
+                                    })
+                                    .clicked()
+                                    {
+                                        self.state.queue.set_shuffle(!shuffle);
+                                    }
+                                    if style::icon_button(ui, Icon::Prev, 34.0, None, true)
+                                        .clicked()
+                                    {
+                                        self.action = Some(Action::Previous);
+                                    }
+                                    let icon = if self.state.effects.transitions() {
+                                        Icon::Morph(ui.ctx().animate_bool_with_time(
+                                            egui::Id::new("play-morph"),
+                                            self.playing,
+                                            0.18,
+                                        ))
+                                    } else if self.playing {
+                                        Icon::Pause
+                                    } else {
+                                        Icon::Play
                                     };
-                                    if wheel != 0.0 {
-                                        volume =
-                                            (volume + f64::from(wheel) / 40.0).clamp(0.0, 100.0);
+                                    if style::icon_button(
+                                        ui,
+                                        icon,
+                                        46.0,
+                                        Some(accent),
+                                        track.is_some(),
+                                    )
+                                    .clicked()
+                                    {
+                                        self.action = Some(Action::Pause);
                                     }
-                                    if slider.changed() || wheel != 0.0 {
-                                        self.action = Some(Action::Volume(volume));
+                                    if style::icon_button(ui, Icon::Next, 34.0, None, true)
+                                        .clicked()
+                                    {
+                                        self.action = Some(Action::Next);
                                     }
-                                    self.eq_button(ui);
-                                    self.sleep_button(ui);
+                                    let repeat = self.state.queue.repeat;
+                                    let (toggle, hint) = match repeat {
+                                        Repeat::Off => (style::Toggle::Repeat, "Repeat: off"),
+                                        Repeat::All => (style::Toggle::Repeat, "Repeat: all"),
+                                        Repeat::One => (style::Toggle::RepeatOne, "Repeat: one"),
+                                    };
+                                    if style::toggle_button(
+                                        ui,
+                                        toggle,
+                                        30.0,
+                                        (repeat != Repeat::Off).then_some(accent),
+                                    )
+                                    .on_hover_text(hint)
+                                    .clicked()
+                                    {
+                                        self.state.queue.repeat = match repeat {
+                                            Repeat::Off => Repeat::All,
+                                            Repeat::All => Repeat::One,
+                                            Repeat::One => Repeat::Off,
+                                        };
+                                    }
+                                    ui.add_space(10.0);
+                                    ui.label(time(self.state.position));
+                                    ui.add_space(4.0);
+                                    // reserve room for the duration label after the grooves
+                                    let width = (ui.available_width() - 56.0).max(60.0);
+                                    ui.allocate_ui(egui::vec2(width, 30.0), |ui| {
+                                        let life =
+                                            self.state.effects.seek_life().then_some(self.beat);
+                                        let seek = style::groove_seek(
+                                            ui,
+                                            self.state.position,
+                                            self.duration,
+                                            self.reactive.peaks(),
+                                            accent,
+                                            life,
+                                        );
+                                        if let Some(position) = seek.to {
+                                            self.action = Some(Action::Seek(position));
+                                        }
+                                        if seek.dragging {
+                                            self.scrubbing = true;
+                                            if self.state.effects.scratch() {
+                                                // about one turn for every 90 points of drag
+                                                self.spin += seek.drag_dx * 0.07;
+                                            }
+                                        }
+                                    });
+                                    ui.label(time(self.duration));
                                 },
                             );
                         });
-                        ui.add_space(4.0);
-                        let layout = egui::Layout::left_to_right(egui::Align::Center);
-                        ui.allocate_ui_with_layout(
-                            egui::vec2(ui.available_width(), 46.0),
-                            layout,
-                            |ui| {
-                                ui.spacing_mut().item_spacing.x = 4.0;
-                                let shuffle = self.state.queue.shuffle;
-                                if style::toggle_button(
-                                    ui,
-                                    style::Toggle::Shuffle,
-                                    30.0,
-                                    shuffle.then_some(accent),
-                                )
-                                .on_hover_text(if shuffle {
-                                    "Shuffle: on"
-                                } else {
-                                    "Shuffle: off"
-                                })
-                                .clicked()
-                                {
-                                    self.state.queue.set_shuffle(!shuffle);
-                                }
-                                if style::icon_button(ui, Icon::Prev, 34.0, None, true).clicked() {
-                                    self.action = Some(Action::Previous);
-                                }
-                                let icon = if self.state.effects.transitions() {
-                                    Icon::Morph(ui.ctx().animate_bool_with_time(
-                                        egui::Id::new("play-morph"),
-                                        self.playing,
-                                        0.18,
-                                    ))
-                                } else if self.playing {
-                                    Icon::Pause
-                                } else {
-                                    Icon::Play
-                                };
-                                if style::icon_button(ui, icon, 46.0, Some(accent), track.is_some())
-                                    .clicked()
-                                {
-                                    self.action = Some(Action::Pause);
-                                }
-                                if style::icon_button(ui, Icon::Next, 34.0, None, true).clicked() {
-                                    self.action = Some(Action::Next);
-                                }
-                                let repeat = self.state.queue.repeat;
-                                let (toggle, hint) = match repeat {
-                                    Repeat::Off => (style::Toggle::Repeat, "Repeat: off"),
-                                    Repeat::All => (style::Toggle::Repeat, "Repeat: all"),
-                                    Repeat::One => (style::Toggle::RepeatOne, "Repeat: one"),
-                                };
-                                if style::toggle_button(
-                                    ui,
-                                    toggle,
-                                    30.0,
-                                    (repeat != Repeat::Off).then_some(accent),
-                                )
-                                .on_hover_text(hint)
-                                .clicked()
-                                {
-                                    self.state.queue.repeat = match repeat {
-                                        Repeat::Off => Repeat::All,
-                                        Repeat::All => Repeat::One,
-                                        Repeat::One => Repeat::Off,
-                                    };
-                                }
-                                ui.add_space(10.0);
-                                ui.label(time(self.state.position));
-                                ui.add_space(4.0);
-                                // reserve room for the duration label after the grooves
-                                let width = (ui.available_width() - 56.0).max(60.0);
-                                ui.allocate_ui(egui::vec2(width, 30.0), |ui| {
-                                    let life = self.state.effects.seek_life().then_some(self.beat);
-                                    let seek = style::groove_seek(
-                                        ui,
-                                        self.state.position,
-                                        self.duration,
-                                        self.reactive.peaks(),
-                                        accent,
-                                        life,
-                                    );
-                                    if let Some(position) = seek.to {
-                                        self.action = Some(Action::Seek(position));
-                                    }
-                                    if seek.dragging {
-                                        self.scrubbing = true;
-                                        if self.state.effects.scratch() {
-                                            // about one turn for every 90 points of drag
-                                            self.spin += seek.drag_dx * 0.07;
-                                        }
-                                    }
-                                });
-                                ui.label(time(self.duration));
-                            },
-                        );
                     });
-                });
+                })
             });
-        if self.state.look.depth {
+        if self.state.look.depth && !floating {
             // a light edge along the top of the bar, and a shadow cast upwards
             let top = panel.response.rect.top();
             let width = panel.response.rect.x_range();
@@ -1679,7 +1830,7 @@ impl Skratch {
         ];
         let mut eq = self.state.eq;
         let flat = eq.iter().all(|g| g.abs() < 0.05);
-        let label = RichText::new("EQ").color(if flat { style::CREAM } else { self.accent });
+        let label = RichText::new("EQ").color(if flat { style::cream() } else { self.accent });
         let config = egui::containers::menu::MenuConfig::new()
             .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside);
         egui::containers::menu::MenuButton::new(label)
@@ -1723,6 +1874,76 @@ impl Skratch {
         if eq != self.state.eq {
             self.action = Some(Action::Eq(eq));
         }
+    }
+
+    /// A playlist download ended early: what already came stays, and is listed.
+    fn end_download_list(&mut self) {
+        if let Some(list) = self.download_list.take()
+            && !list.paths.is_empty()
+        {
+            self.command(Command::Rescan);
+            self.download_status
+                .push_str(" Songs already saved stay in the library.");
+        }
+    }
+
+    /// Makes the Skratch playlist of a finished playlist download once the library lists its
+    /// files (or, if one never shows up, without it after a while). A playlist of the same name
+    /// gets the new songs added instead of a second copy.
+    fn settle_download_list(&mut self, fresh: bool) {
+        let Some(list) = &self.download_list else {
+            return;
+        };
+        let Some((title, order, since)) = list.done.clone() else {
+            return;
+        };
+        let late = since.elapsed() > Duration::from_secs(20);
+        if !fresh && !late {
+            return;
+        }
+        // downloaded files are named after the item's id, so the id finds the song
+        let stem =
+            |path: &std::path::Path| path.file_stem().and_then(|s| s.to_str()).map(str::to_owned);
+        let by_stem: HashMap<String, i64> = self
+            .tracks
+            .iter()
+            .filter_map(|track| Some((stem(&track.path)?, track.id)))
+            .collect();
+        let waiting = list
+            .paths
+            .iter()
+            .filter_map(|path| stem(path))
+            .any(|id| !by_stem.contains_key(&id));
+        if waiting && !late {
+            return;
+        }
+        self.download_list = None;
+        let ids: Vec<i64> = order
+            .iter()
+            .filter_map(|id| by_stem.get(id))
+            .copied()
+            .collect();
+        if ids.is_empty() {
+            return;
+        }
+        let name = if title.is_empty() {
+            "Downloaded playlist".to_owned()
+        } else {
+            title
+        };
+        let at = self.state.playlists.iter().position(|p| p.name == name);
+        let at = at.unwrap_or_else(|| {
+            self.state.playlists.push(Playlist {
+                name: name.clone(),
+                ids: Vec::new(),
+            });
+            self.state.playlists.len() - 1
+        });
+        self.add_to_playlist(at, &ids);
+        self.message(format!(
+            "Playlist \u{201c}{name}\u{201d} has the {} songs from the link.",
+            ids.len()
+        ));
     }
 
     /// The playlist's tracks that are still in the library.
@@ -1995,8 +2216,8 @@ impl Skratch {
                         format!("{} files", ids.len())
                     };
                     ui.label(format!(
-                        "This will delete {what} from the disk. This CAN NOT be undone. Are you sure?"
-                    ));
+                    "This will delete {what} from the disk. This CAN NOT be undone. Are you sure?"
+                ));
                     let mut yes = false;
                     ui.horizontal(|ui| {
                         let red = egui::Color32::from_rgb(235, 100, 90);
@@ -2163,7 +2384,7 @@ impl Skratch {
         if selected {
             painter.rect_filled(rect, 8.0, self.accent.gamma_multiply(0.22));
         } else if response.hovered() {
-            painter.rect_filled(rect, 8.0, style::RAISED.gamma_multiply(0.7));
+            painter.rect_filled(rect, 8.0, style::raised().gamma_multiply(0.7));
         }
         let picking = self.select_mode;
         let picked = self.selected.contains(&id);
@@ -2185,13 +2406,13 @@ impl Skratch {
                     boxed.center_bottom() + egui::vec2(-1.0, -3.5),
                     boxed.right_top() + egui::vec2(-3.0, 4.0),
                 );
-                painter.line_segment([a, b], egui::Stroke::new(2.0_f32, style::BG));
-                painter.line_segment([b, c], egui::Stroke::new(2.0_f32, style::BG));
+                painter.line_segment([a, b], egui::Stroke::new(2.0_f32, style::bg()));
+                painter.line_segment([b, c], egui::Stroke::new(2.0_f32, style::bg()));
             } else {
                 painter.rect_stroke(
                     boxed,
                     4.0,
-                    egui::Stroke::new(1.5_f32, style::CREAM_DIM),
+                    egui::Stroke::new(1.5_f32, style::cream_dim()),
                     egui::StrokeKind::Inside,
                 );
             }
@@ -2212,19 +2433,19 @@ impl Skratch {
         let (title_color, hint) = if selected {
             (self.accent, Color32::from_white_alpha(150))
         } else {
-            (style::CREAM, style::CREAM_DIM)
+            (style::cream(), style::cream_dim())
         };
         clip.text(
             egui::pos2(text_left, rect.top() + 12.0),
             egui::Align2::LEFT_CENTER,
-            &track.title,
+            rtl_display(&track.title),
             egui::FontId::proportional(15.0),
             title_color,
         );
         let mut detail = format!(
             "{}  -  {}",
-            display(&track.artist, "Unknown artist"),
-            display(&track.album, "Unknown album")
+            shown(&track.artist, "Unknown artist"),
+            shown(&track.album, "Unknown album")
         );
         if track.rating > 0 {
             detail.push_str(&format!("  ·  {}", listen::stars(track.rating)));
@@ -2251,7 +2472,7 @@ impl Skratch {
             egui::Align2::RIGHT_CENTER,
             time(track.duration),
             egui::FontId::proportional(13.0),
-            style::CREAM_DIM,
+            style::cream_dim(),
         );
         let edit = egui::Rect::from_center_size(
             egui::pos2(rect.right() - 34.0, rect.center().y),
@@ -2264,7 +2485,7 @@ impl Skratch {
             let color = if edit_response.hovered() {
                 self.accent
             } else {
-                style::CREAM_DIM
+                style::cream_dim()
             };
             ui.painter().text(
                 edit.center(),
@@ -2381,6 +2602,13 @@ impl Skratch {
             });
             return;
         }
+        if self.view == View::Settings {
+            egui::CentralPanel::default().show_inside(ui, |ui| {
+                enter(ui);
+                self.settings_ui(ui)
+            });
+            return;
+        }
         if let View::Playlist(p) = self.view {
             egui::CentralPanel::default().show_inside(ui, |ui| {
                 enter(ui);
@@ -2415,7 +2643,7 @@ impl Skratch {
                     for show in Show::ALL { ui.selectable_value(&mut self.state.show, show, show.title()); }
                 });
                 if shown != self.state.show { self.rebuild(); }
-                ui.checkbox(&mut self.descending, "Descending");
+                style::checkbox(ui, &mut self.descending, "Descending");
                 ui.label(RichText::new(if self.state.double_click { "Double-click a track to play. Right-click for queue options." } else { "Click a track to play. Right-click for queue options." }).small().weak());
             });
             if old != (self.sort, self.descending) { self.rebuild(); }
@@ -2442,7 +2670,7 @@ impl Skratch {
                 if let Some(group_index) = self.selected_group {
                     if ui.button("< Back").clicked() { self.selected_group = None; return; }
                     let group = &self.groups[group_index];
-                    ui.heading(&group.name); ui.label(&group.subtitle);
+                    ui.heading(rtl_display(&group.name).as_ref()); ui.label(rtl_display(&group.subtitle).as_ref());
                     let count = group.indices.len();
                     let ids: Vec<i64> = self.groups[group_index].indices.iter().map(|i| self.tracks[*i].id).collect();
                     ui.horizontal(|ui| {
@@ -2503,9 +2731,9 @@ impl Skratch {
                                             style::record(ui.painter(), center, SIZE * 0.47, None, style::seed_color(&seed), 0.0);
                                         }
                                         let cover = self.art.show(ui, art.as_deref(), SIZE, &seed).on_hover_cursor(egui::CursorIcon::PointingHand);
-                                        let title = ui.add(egui::Label::new(RichText::new(&name).strong().size(14.5).color(style::CREAM)).truncate().sense(egui::Sense::click())).on_hover_text(&name);
+                                        let title = ui.add(egui::Label::new(RichText::new(rtl_display(&name)).strong().size(14.5).color(style::cream())).truncate().sense(egui::Sense::click())).on_hover_text(rtl_display(&name).as_ref());
                                         if cover.clicked() || title.clicked() { self.selected_group = Some(index); }
-                                        ui.add(egui::Label::new(RichText::new(&subtitle).size(12.5).color(style::CREAM_DIM)).truncate());
+                                        ui.add(egui::Label::new(RichText::new(rtl_display(&subtitle)).size(12.5).color(style::cream_dim())).truncate());
                                         ui.label(RichText::new(format!("{count} track{}", if count == 1 { "" } else { "s" })).small().weak());
                                         // right-click: what can be done with every song in it
                                         egui::Popup::context_menu(&cover).show(|ui| self.track_actions(ui, &ids, true));
@@ -2534,14 +2762,14 @@ impl Skratch {
         ui.heading("Downloads");
         ui.label(
             RichText::new("Saves the audio, or the whole video, of a link into your music folder, using yt-dlp.")
-                .color(style::CREAM_DIM),
+                .color(style::cream_dim()),
         );
         ui.add_space(14.0);
         let ready = self.tools.downloads_ready();
         let accent = self.accent;
         let card = Frame::new()
-            .fill(style::RAISED.gamma_multiply(0.8))
-            .stroke(egui::Stroke::new(1.0_f32, style::EDGE))
+            .fill(style::raised().gamma_multiply(0.8))
+            .stroke(egui::Stroke::new(1.0_f32, style::edge()))
             .corner_radius(egui::CornerRadius::same(10))
             .inner_margin(egui::Margin::same(16));
         ui.scope(|ui| {
@@ -2568,7 +2796,7 @@ impl Skratch {
                 );
                 ui.add_space(2.0);
                 ui.add_space(4.0);
-                let dim = |text: &str| RichText::new(text).size(12.5).color(style::CREAM_DIM);
+                let dim = |text: &str| RichText::new(text).size(12.5).color(style::cream_dim());
                 ui.horizontal_wrapped(|ui| {
                     ui.spacing_mut().item_spacing.x = 0.0;
                     ui.label(dim(
@@ -2583,7 +2811,11 @@ impl Skratch {
                 ui.label(dim(
                     "Not Spotify, Apple Music or other DRM-protected services, and not links straight to a file.",
                 ));
-                ui.label(dim("A playlist link saves only its first item."));
+                ui.label(dim(if self.state.download_playlist {
+                    "A playlist link saves every item; each shows up in your library as it finishes."
+                } else {
+                    "A playlist link saves only its first item."
+                }));
                 ui.add_space(12.0);
                 if self
                     .state
@@ -2642,6 +2874,34 @@ impl Skratch {
                                 );
                             });
                         ui.end_row();
+                        ui.label("Playlists");
+                        style::checkbox(ui,
+                            &mut self.state.download_playlist,
+                            "Download the whole playlist when the link is one",
+                        );
+                        ui.end_row();
+                        ui.label("");
+                        ui.add_enabled_ui(self.state.download_playlist, |ui| {
+                            style::checkbox(ui, &mut self.state.download_skip_known, "Skip songs I already have")
+                        });
+                        ui.end_row();
+                        ui.label("");
+                        ui.add_enabled_ui(self.state.download_playlist, |ui| {
+                            style::checkbox(ui, &mut self.state.download_make_playlist, "Also make it a playlist in Skratch")
+                        });
+                        ui.end_row();
+                        ui.label("Titles");
+                        ui.horizontal(|ui| {
+                            let mut clean = !self.state.download_keep_titles;
+                            if style::checkbox(ui, &mut clean, "Clean up titles")
+                                .on_hover_text("Songs the site knows by name (YouTube Music) keep the site's own title and artist; the rest are worked out from the video title.")
+                                .changed()
+                            {
+                                self.state.download_keep_titles = !clean;
+                            }
+                            ui.label(dim("\"Artist - Song (Official Video)\" by a channel becomes Song by Artist"));
+                        });
+                        ui.end_row();
                         if self.state.download_format == DownloadFormat::Video {
                             ui.label("Video quality");
                             egui::ComboBox::from_id_salt("download-quality")
@@ -2658,6 +2918,16 @@ impl Skratch {
                             ui.end_row();
                         }
                     });
+                if self.state.download_playlist {
+                    ui.add_space(6.0);
+                    ui.label(
+                        RichText::new(
+                            "\u{24d8}  Big playlists take a while. Songs are fetched one after another, and each one also gets its cover and tags, so a few hundred can take well over an hour. Skratch stays usable meanwhile, and every finished song is in your library straight away.",
+                        )
+                        .size(12.5)
+                        .color(style::accent().gamma_multiply(0.85)),
+                    );
+                }
                 ui.add_space(4.0);
                 ui.label(
                     RichText::new(if self.state.download_format == DownloadFormat::Video {
@@ -2666,7 +2936,7 @@ impl Skratch {
                         "Original audio keeps the source's codec. Tags and the cover are included when the site has them."
                     })
                         .size(12.5)
-                        .color(style::CREAM_DIM),
+                        .color(style::cream_dim()),
                 );
                 ui.add_space(14.0);
                 let running = self.downloader.is_running();
@@ -2684,10 +2954,33 @@ impl Skratch {
                             destination: self.state.download_source.clone().unwrap(),
                             format: self.state.download_format,
                             quality: self.state.download_quality,
+                            playlist: self.state.download_playlist,
+                            clean_titles: !self.state.download_keep_titles,
+                            // downloaded files are named after the item's id
+                            skip: (self.state.download_playlist
+                                && self.state.download_skip_known)
+                                .then(|| {
+                                    self.tracks
+                                        .iter()
+                                        .filter_map(|t| {
+                                            t.path.file_stem()?.to_str().map(str::to_owned)
+                                        })
+                                        .collect()
+                                }),
                         };
                         self.download_log.clear();
                         match self.downloader.start(request) {
-                            Ok(()) => self.download_status = "Starting download...".into(),
+                            Ok(()) => {
+                                self.download_status = "Starting download...".into();
+                                self.download_list =
+                                    self.state.download_playlist.then(|| DownloadList {
+                                        make: self.state.download_make_playlist,
+                                        paths: Vec::new(),
+                                        item: None,
+                                        last_rescan: None,
+                                        done: None,
+                                    });
+                            }
                             Err(e) => {
                                 self.download_status = format!("Cannot start download: {e:#}")
                             }
@@ -2709,11 +3002,25 @@ impl Skratch {
                 ui.add_space(10.0);
                 card.show(ui, |ui| {
                     ui.set_width(ui.available_width());
+                    if let Some((item, total)) = self
+                        .download_list
+                        .as_ref()
+                        .filter(|_| self.downloader.is_running())
+                        .and_then(|list| list.item)
+                    {
+                        let saved = self.download_list.as_ref().map_or(0, |l| l.paths.len());
+                        ui.label(
+                            RichText::new(format!(
+                                "Track {item} of {total} \u{b7} {saved} saved"
+                            ))
+                            .strong(),
+                        );
+                    }
                     ui.add(egui::Label::new(&self.download_status).wrap());
                     ui.label(
                         RichText::new("Finished downloads appear in the library by themselves.")
                             .small()
-                            .color(style::CREAM_DIM),
+                            .color(style::cream_dim()),
                     );
                 });
             }
@@ -2878,7 +3185,7 @@ impl Skratch {
                     }
                 });
                 if !cover.status.is_empty() {
-                    ui.label(RichText::new(&cover.status).color(if cover.working { style::CREAM_DIM } else { accent }));
+                    ui.label(RichText::new(&cover.status).color(if cover.working { style::cream_dim() } else { accent }));
                 }
                 style::scroll().max_height(410.0).show(ui, |ui| {
                     ui.horizontal_wrapped(|ui| {
@@ -2888,18 +3195,18 @@ impl Skratch {
                             let art = egui::Rect::from_min_size(rect.min + egui::vec2(2.0, 2.0), egui::vec2(128.0, 128.0));
                             match &found.texture {
                                 Some(texture) => egui::Image::new((texture.id(), art.size())).corner_radius(6.0).paint_at(ui, art),
-                                None => { ui.painter().rect_filled(art, 6.0, style::RAISED); }
+                                None => { ui.painter().rect_filled(art, 6.0, style::raised()); }
                             }
                             let painter = ui.painter();
                             if cover.chosen == Some(i) {
                                 painter.rect_stroke(rect, 8.0, egui::Stroke::new(2.0_f32, accent), egui::StrokeKind::Inside);
                             } else if response.hovered() {
-                                painter.rect_stroke(rect, 8.0, egui::Stroke::new(1.0_f32, style::CREAM_DIM), egui::StrokeKind::Inside);
+                                painter.rect_stroke(rect, 8.0, egui::Stroke::new(1.0_f32, style::cream_dim()), egui::StrokeKind::Inside);
                             }
                             let text = painter.with_clip_rect(egui::Rect::from_min_size(rect.min + egui::vec2(0.0, 134.0), egui::vec2(132.0, 34.0)));
-                            let label = painter.layout(found.candidate.label.clone(), egui::FontId::proportional(12.0), style::CREAM, 124.0);
-                            text.galley(rect.min + egui::vec2(4.0, 137.0), label, style::CREAM);
-                            painter.text(rect.min + egui::vec2(4.0, 178.0), egui::Align2::LEFT_CENTER, &found.candidate.source, egui::FontId::proportional(11.0), style::CREAM_DIM);
+                            let label = painter.layout(found.candidate.label.clone(), egui::FontId::proportional(12.0), style::cream(), 124.0);
+                            text.galley(rect.min + egui::vec2(4.0, 137.0), label, style::cream());
+                            painter.text(rect.min + egui::vec2(4.0, 178.0), egui::Align2::LEFT_CENTER, &found.candidate.source, egui::FontId::proportional(11.0), style::cream_dim());
                             let response = response.on_hover_text(&found.candidate.label);
                             if response.clicked() {
                                 cover.chosen = Some(i);
@@ -2911,7 +3218,7 @@ impl Skratch {
                     });
                 });
                 ui.separator();
-                ui.checkbox(embed, "Also save into the audio file");
+                style::checkbox(ui, embed, "Also save into the audio file");
                 ui.label(RichText::new(if *embed {
                     "The cover is written into each audio file, so other players show it too. Files are rewritten safely through a temporary copy."
                 } else {
@@ -3052,6 +3359,7 @@ impl eframe::App for Skratch {
         }
         self.frame_at = Instant::now();
         self.poll(ctx);
+        self.poll_themes();
         self.poll_setup();
         self.poll_pick();
         self.video_housekeeping(ctx);
@@ -3071,7 +3379,7 @@ impl eframe::App for Skratch {
                     self.state.now_panel = NowPanel::Library;
                     self.listed = None;
                 }
-            } else if self.view == View::Downloads {
+            } else if matches!(self.view, View::Downloads | View::Settings) {
                 self.view = View::Tracks;
                 self.selected_group = None;
                 self.rebuild();
@@ -3095,10 +3403,17 @@ impl eframe::App for Skratch {
         }
         self.animate(ctx);
         let maximized = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
-        let radius = if maximized { 0 } else { style::RADIUS };
+        let theme = style::theme();
+        let radius = if maximized {
+            0
+        } else {
+            theme.shape.window_radius
+        };
         let root = Frame::new()
-            .fill(self.mood(style::BG, 0.04))
+            .fill(self.mood(style::bg(), 0.04))
             .corner_radius(CornerRadius::same(radius));
+        self.halo_slot = None;
+        self.halo_last = self.halo_now.take();
         egui::CentralPanel::default().frame(root).show(ctx, |ui| {
             if self.viz.full {
                 self.viz_screen(ui);
@@ -3109,6 +3424,8 @@ impl eframe::App for Skratch {
                 return;
             }
             let outline = ui.max_rect();
+            self.paint_backdrop(ui, outline, radius);
+            self.halo_slot = Some(ui.painter().add(egui::Shape::Noop));
             self.scratch_logo(ui.ctx());
             self.title_bar(ui, radius);
             if let Some(text) = self.messages.last().cloned() {
@@ -3164,7 +3481,7 @@ impl eframe::App for Skratch {
                 ui.painter().rect_stroke(
                     outline,
                     radius,
-                    egui::Stroke::new(1.0_f32, style::EDGE),
+                    egui::Stroke::new(1.0_f32, style::edge()),
                     egui::StrokeKind::Inside,
                 );
             }
@@ -3172,6 +3489,7 @@ impl eframe::App for Skratch {
         self.edit_window(ctx);
         self.cover_window(ctx);
         self.fill_window(ctx);
+        self.titles_window(ctx);
         self.fetch_window(ctx);
         self.setup_window(ctx);
         style::resize_edges(ctx);
@@ -3258,12 +3576,24 @@ fn section(ui: &mut egui::Ui, title: &str, divider: bool) {
         RichText::new(title)
             .size(11.0)
             .strong()
-            .color(style::CREAM_DIM),
+            .color(style::cream_dim()),
     );
     ui.add_space(2.0);
 }
 fn display<'a>(text: &'a str, fallback: &'a str) -> &'a str {
     if text.is_empty() { fallback } else { text }
+}
+/// Song text as drawn: `display`, with right-to-left scripts in visual order.
+fn shown<'a>(text: &'a str, fallback: &'a str) -> std::borrow::Cow<'a, str> {
+    rtl_display(display(text, fallback))
+}
+/// "Title  -  Artist", ready to draw.
+fn now_line(track: &Track) -> String {
+    format!(
+        "{}  -  {}",
+        rtl_display(&track.title),
+        shown(&track.artist, "Unknown artist")
+    )
 }
 pub(crate) fn time(seconds: f64) -> String {
     let seconds = seconds.max(0.0) as u64;

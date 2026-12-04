@@ -853,6 +853,26 @@ fn avoid_id3v1(file: &mut TaggedFile) -> TagType {
     file.primary_tag_type()
 }
 
+/// Writes a new title, and an artist when given, into a file no one else uses yet (a fresh
+/// download still in its staging folder), leaving its other tags as they are.
+pub fn retitle(path: &Path, title: &str, artist: Option<&str>) -> Result<()> {
+    let mut file =
+        lofty::read_from_path(path).context("this audio format cannot be edited by Lofty")?;
+    let tag_type = avoid_id3v1(&mut file);
+    if file.primary_tag().is_none() {
+        file.insert_tag(Tag::new(tag_type));
+    }
+    let tag = file
+        .primary_tag_mut()
+        .context("audio format has no writable primary tag")?;
+    set_tag_text(tag, ItemKey::TrackTitle, title, "title")?;
+    if let Some(artist) = artist {
+        set_tag_text(tag, ItemKey::TrackArtist, artist, "artist")?;
+    }
+    file.save_to_path(path, WriteOptions::default())
+        .context("write the cleaned title")
+}
+
 /// Writes `image` as the front cover of `path` through a temporary copy, so a failed write
 /// cannot damage the original.
 fn embed_cover(path: &Path, image: Option<&[u8]>) -> Result<()> {
