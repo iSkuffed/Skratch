@@ -56,11 +56,16 @@ impl NowPanel {
 pub struct VideoSettings {
     /// A track that has a picture opens on the Video tab when it starts.
     pub auto_open: bool,
+    /// A glow in the picture's colours round the Video tab's box.
+    pub ambient: bool,
 }
 
 impl Default for VideoSettings {
     fn default() -> Self {
-        Self { auto_open: true }
+        Self {
+            auto_open: true,
+            ambient: true,
+        }
     }
 }
 
@@ -156,6 +161,8 @@ pub struct Look {
     pub grain: bool,
     /// The bundled typefaces instead of egui's defaults.
     pub fonts: bool,
+    /// The window buttons sit on the right even in a theme that puts them on the left.
+    pub buttons_right: bool,
 }
 
 impl Default for Look {
@@ -165,6 +172,7 @@ impl Default for Look {
             depth: true,
             grain: true,
             fonts: true,
+            buttons_right: false,
         }
     }
 }
@@ -416,17 +424,19 @@ pub enum SettingsPage {
     Suggestions,
     Playback,
     Appearance,
+    NowPlaying,
     Library,
     About,
 }
 
 impl SettingsPage {
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 8] = [
         Self::General,
         Self::Lyrics,
         Self::Suggestions,
         Self::Playback,
         Self::Appearance,
+        Self::NowPlaying,
         Self::Library,
         Self::About,
     ];
@@ -438,6 +448,7 @@ impl SettingsPage {
             Self::Suggestions => "Suggestions",
             Self::Playback => "Playback",
             Self::Appearance => "Appearance",
+            Self::NowPlaying => "Now playing",
             Self::Library => "Library & folders",
             Self::About => "About",
         }

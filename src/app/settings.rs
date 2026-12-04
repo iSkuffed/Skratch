@@ -1,10 +1,11 @@
-//! The Settings page: every setting in one place, sorted into categories, with what each one
-//! does written beneath it instead of hidden in a hover. The sidebar keeps its own short form
-//! of the same toggles.
-use super::{Skratch, listen::FADE_HINT};
+//! Every setting, in one list, and the Settings page. The list says where each setting shows:
+//! the page (every setting, sorted into categories, with what each one does written beneath
+//! it), the sidebar and the Now playing drawer (short forms with the hint on hover), and the
+//! full-screen visualizer's menu.
+use super::Skratch;
 use crate::{
     service::Command,
-    state::{SavedState, SettingsPage},
+    state::{LyricSide, RhymeShow, SavedState, SettingsPage},
     style,
 };
 use eframe::egui::{self, Align, Frame, Layout, Margin, RichText};
@@ -21,237 +22,657 @@ const GAP: f32 = 24.0;
 /// The narrowest the second column on Appearance may be before it goes under the first.
 const SIDE_MIN: f32 = 340.0;
 
-/// A yes/no setting, shared by the sidebar (a checkbox with the hint on hover) and the
-/// Settings page (a row with the hint written out and a switch).
-pub(super) struct Toggle {
-    label: &'static str,
-    /// `{looked_up}` stands for how many songs have had fixes looked up so far.
-    hint: &'static str,
-    /// Reads and writes the saved field, flipping the ones stored as "off".
-    get: fn(&SavedState) -> bool,
-    set: fn(&mut SavedState, bool),
-    /// Greyed out unless this holds.
-    enabled: fn(&SavedState) -> bool,
+/// Where a setting shows; a setting's `places` is a set of these.
+#[derive(Clone, Copy)]
+#[repr(u8)]
+pub(super) enum Place {
+    /// The sidebar's SETTINGS section: a checkbox with the hint on hover.
+    Sidebar = 1,
+    /// The Settings page: a row with the hint written out.
+    Page = 2,
+    /// The drawer on Now playing.
+    Drawer = 4,
+    /// The full-screen visualizer's menu.
+    Full = 8,
 }
 
-const DOUBLE_CLICK: Toggle = Toggle {
-    label: "Double-click to play",
-    hint: "Off: a single click starts a track.",
-    get: |s| s.double_click,
-    set: |s, on| s.double_click = on,
-    enabled: |_| true,
-};
-const LYRICS_ONLINE: Toggle = Toggle {
-    label: "Look up lyrics online",
-    hint: "Missing lyrics are fetched from lrclib.net, which is sent the artist, title, album and length.",
-    get: |s| s.lyrics_online,
-    set: |s, on| s.lyrics_online = on,
-    enabled: |_| true,
-};
-const NETEASE: Toggle = Toggle {
-    label: "Also try NetEase Cloud Music",
-    hint: "When lrclib.net has nothing or is down, music.163.com is asked with the artist, title and length.",
-    get: |s| !s.lyrics_no_fallback,
-    set: |s, on| s.lyrics_no_fallback = !on,
-    enabled: |s| s.lyrics_online,
-};
-const GENIUS_LYRICS: Toggle = Toggle {
-    label: "Also try Genius (plain text)",
-    hint: "Last, when the others have nothing: genius.com is asked with the artist and title and its song page is read for the words. Plain lyrics only, no timing. Genius's terms do not allow automated use, so this is off until you switch it on.",
-    get: |s| s.lyrics_genius,
-    set: |s, on| s.lyrics_genius = on,
-    enabled: |s| s.lyrics_online,
-};
-const GENIUS_COVERS: Toggle = Toggle {
-    label: "Also look for covers on Genius",
-    hint: "Cover searches (the Find cover online window and suggested covers) also ask genius.com for album covers, with the artist and album. Genius's terms do not allow automated use, so this is off until you switch it on. Covers from it are labelled Genius.",
-    get: |s| s.cover_genius,
-    set: |s, on| s.cover_genius = on,
-    enabled: |_| true,
-};
-const ARTIST_PHOTOS: Toggle = Toggle {
-    label: "Artist photos on the Artists page",
-    hint: "Each artist's name is sent to Deezer, which answers with a picture; the pictures are kept in Skratch's own data and never touch your music folders. Off until you switch it on.",
-    get: |s| s.artist_photos,
-    set: |s, on| s.artist_photos = on,
-    enabled: |_| true,
-};
-const LYRICS_EMBED: Toggle = Toggle {
-    label: "Save lyrics into song files",
-    hint: "Once a song has been played through, and when you look lyrics up for many songs, the lyrics Skratch holds for it are also written into the audio file's own tags. This changes your files, so it is off until you switch it on.",
-    get: |s| s.lyrics_embed,
-    set: |s, on| s.lyrics_embed = on,
-    enabled: |_| true,
-};
-const SUGGEST: Toggle = Toggle {
-    label: "Suggest fixes for songs",
-    hint: "Songs missing an album, year, track number or cover are looked up on MusicBrainz, iTunes and the Cover Art Archive, which are sent the artist, title and length. A card on Now playing offers what turns up; nothing changes until you press Apply, and then the tags and cover are written into the song's file.",
-    get: |s| !s.suggest_off,
-    set: |s, on| s.suggest_off = !on,
-    enabled: |_| true,
-};
-const SWEEP: Toggle = Toggle {
-    label: "Also check other songs in the background",
-    hint: "One song at a time, the one lined up next first, so the card is ready when it starts. {looked_up} looked up so far this time.",
-    get: |s| !s.suggest_sweep_off,
-    set: |s, on| s.suggest_sweep_off = !on,
-    enabled: |s| !s.suggest_off,
-};
-pub(super) const GAPLESS: Toggle = Toggle {
-    label: "Gapless playback",
-    hint: "The next song is lined up ahead of time so albums play without a pause between tracks.",
-    get: |s| !s.gapless_off,
-    set: |s, on| s.gapless_off = !on,
-    enabled: |_| true,
-};
+const SIDEBAR: u8 = Place::Sidebar as u8;
+const PAGE: u8 = Place::Page as u8;
+const DRAWER: u8 = Place::Drawer as u8;
+const FULL: u8 = Place::Full as u8;
 
-const UPDATE_CHECK: Toggle = Toggle {
-    label: "Check for updates on start",
-    hint: "Each start, GitHub is asked whether a newer Skratch is out; if one is, a small notice offers it. Nothing is installed until you press Install, and only once its signature checks out.",
-    get: |s| !s.update_check_off,
-    set: |s, on| s.update_check_off = !on,
-    enabled: |_| true,
-};
+/// Settings that belong together: a card on the page, a collapsing header in the sidebar and a
+/// section in the drawer.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Group {
+    Lists,
+    Updates,
+    Lyrics,
+    Pictures,
+    Suggestions,
+    Playback,
+    Theme,
+    Look,
+    Effects,
+    Visualizer,
+    LyricDisplay,
+}
 
-/// The toggles at the top of the sidebar's SETTINGS section, in its order.
-pub(super) const SIDEBAR: [&Toggle; 9] = [
-    &DOUBLE_CLICK,
-    &LYRICS_ONLINE,
-    &NETEASE,
-    &GENIUS_LYRICS,
-    &GENIUS_COVERS,
-    &ARTIST_PHOTOS,
-    &LYRICS_EMBED,
-    &SUGGEST,
-    &SWEEP,
+impl Group {
+    /// In the order the sidebar and the page show them.
+    const ALL: [Self; 11] = [
+        Self::Lists,
+        Self::Updates,
+        Self::Lyrics,
+        Self::Pictures,
+        Self::Suggestions,
+        Self::Playback,
+        Self::Theme,
+        Self::Look,
+        Self::Effects,
+        Self::Visualizer,
+        Self::LyricDisplay,
+    ];
+
+    pub(super) fn title(self) -> &'static str {
+        match self {
+            Self::Lists => "Library lists",
+            Self::Updates => "Updates",
+            // the finding and the showing of lyrics are on different pages, so both can say it
+            Self::Lyrics | Self::LyricDisplay => "Lyrics",
+            Self::Pictures => "Pictures",
+            Self::Suggestions => "Suggested fixes",
+            Self::Playback => "Playback",
+            Self::Theme => "Theme",
+            Self::Look => "Look",
+            Self::Effects => "Effects",
+            Self::Visualizer => "Visualizer",
+        }
+    }
+
+    fn page(self) -> SettingsPage {
+        match self {
+            Self::Lists | Self::Updates => SettingsPage::General,
+            Self::Lyrics | Self::Pictures => SettingsPage::Lyrics,
+            Self::Suggestions => SettingsPage::Suggestions,
+            Self::Playback => SettingsPage::Playback,
+            Self::Theme | Self::Look | Self::Effects => SettingsPage::Appearance,
+            Self::Visualizer | Self::LyricDisplay => SettingsPage::NowPlaying,
+        }
+    }
+}
+
+pub(super) enum Kind {
+    /// Yes or no. Reads and writes the saved field, flipping the ones stored as "off".
+    Switch {
+        get: fn(&SavedState) -> bool,
+        set: fn(&mut SavedState, bool),
+    },
+    /// A choice that is not yes or no: draws only its widgets, and each place puts the label
+    /// and hint round them.
+    Control {
+        draw: fn(&mut Skratch, &mut egui::Ui),
+        fit: Fit,
+    },
+}
+
+/// How a control's widgets sit next to its label.
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Fit {
+    /// One small widget, beside the label everywhere.
+    Beside,
+    /// A row of choices: beside the label in the sidebar and drawer, under the hint on the page.
+    Row,
+    /// Widgets one under another, under the label everywhere.
+    Stack,
+}
+
+/// One setting. This list is the only place a setting's name, hint and field are written.
+pub(super) struct Setting {
+    label: &'static str,
+    /// `{looked_up}` stands for how many songs have had fixes looked up so far, `{loudness}` for
+    /// what the chosen loudness mode does.
+    hint: &'static str,
+    group: Group,
+    places: u8,
+    /// Greyed out unless this holds.
+    enabled: fn(&SavedState) -> bool,
+    kind: Kind,
+}
+
+const fn switch(
+    label: &'static str,
+    hint: &'static str,
+    group: Group,
+    places: u8,
+    get: fn(&SavedState) -> bool,
+    set: fn(&mut SavedState, bool),
+) -> Setting {
+    Setting {
+        label,
+        hint,
+        group,
+        places,
+        enabled: |_| true,
+        kind: Kind::Switch { get, set },
+    }
+}
+
+const fn control(
+    label: &'static str,
+    hint: &'static str,
+    group: Group,
+    places: u8,
+    draw: fn(&mut Skratch, &mut egui::Ui),
+    fit: Fit,
+) -> Setting {
+    Setting {
+        label,
+        hint,
+        group,
+        places,
+        enabled: |_| true,
+        kind: Kind::Control { draw, fit },
+    }
+}
+
+impl Setting {
+    /// Greyed out unless `enabled` holds.
+    const fn only_if(mut self, enabled: fn(&SavedState) -> bool) -> Self {
+        self.enabled = enabled;
+        self
+    }
+}
+
+/// Every setting, in the order they are shown.
+static SETTINGS: &[Setting] = &[
+    switch(
+        "Double-click to play",
+        "Off: a single click starts a track.",
+        Group::Lists,
+        SIDEBAR | PAGE,
+        |s| s.double_click,
+        |s, on| s.double_click = on,
+    ),
+    switch(
+        "Check for updates on start",
+        "Each start, GitHub is asked whether a newer Skratch is out; if one is, a small notice offers it. Nothing is installed until you press Install, and only once its signature checks out.",
+        Group::Updates,
+        PAGE,
+        |s| !s.update_check_off,
+        |s, on| s.update_check_off = !on,
+    ),
+    switch(
+        "Look up lyrics online",
+        "Missing lyrics are fetched from lrclib.net, which is sent the artist, title, album and length.",
+        Group::Lyrics,
+        SIDEBAR | PAGE,
+        |s| s.lyrics_online,
+        |s, on| s.lyrics_online = on,
+    ),
+    switch(
+        "Also try NetEase Cloud Music",
+        "When lrclib.net has nothing or is down, music.163.com is asked with the artist, title and length.",
+        Group::Lyrics,
+        SIDEBAR | PAGE,
+        |s| !s.lyrics_no_fallback,
+        |s, on| s.lyrics_no_fallback = !on,
+    )
+    .only_if(|s| s.lyrics_online),
+    switch(
+        "Also try Genius (plain text)",
+        "Last, when the others have nothing: genius.com is asked with the artist and title and its song page is read for the words. Plain lyrics only, no timing. Genius's terms do not allow automated use, so this is off until you switch it on.",
+        Group::Lyrics,
+        SIDEBAR | PAGE,
+        |s| s.lyrics_genius,
+        |s, on| s.lyrics_genius = on,
+    )
+    .only_if(|s| s.lyrics_online),
+    switch(
+        "Save lyrics into song files",
+        "Once a song has been played through, and when you look lyrics up for many songs, the lyrics Skratch holds for it are also written into the audio file's own tags. This changes your files, so it is off until you switch it on.",
+        Group::Lyrics,
+        SIDEBAR | PAGE,
+        |s| s.lyrics_embed,
+        |s, on| s.lyrics_embed = on,
+    ),
+    switch(
+        "Also look for covers on Genius",
+        "Cover searches (the Find cover online window and suggested covers) also ask genius.com for album covers, with the artist and album. Genius's terms do not allow automated use, so this is off until you switch it on. Covers from it are labelled Genius.",
+        Group::Pictures,
+        SIDEBAR | PAGE,
+        |s| s.cover_genius,
+        |s, on| s.cover_genius = on,
+    ),
+    switch(
+        "Artist photos on the Artists page",
+        "Each artist's name is sent to Deezer, which answers with a picture; the pictures are kept in Skratch's own data and never touch your music folders. Off until you switch it on.",
+        Group::Pictures,
+        SIDEBAR | PAGE,
+        |s| s.artist_photos,
+        |s, on| s.artist_photos = on,
+    ),
+    switch(
+        "Suggest fixes for songs",
+        "Songs missing an album, year, track number or cover are looked up on MusicBrainz, iTunes and the Cover Art Archive, which are sent the artist, title and length. A card on Now playing offers what turns up; nothing changes until you press Apply, and then the tags and cover are written into the song's file.",
+        Group::Suggestions,
+        SIDEBAR | PAGE,
+        |s| !s.suggest_off,
+        |s, on| s.suggest_off = !on,
+    ),
+    switch(
+        "Also check other songs in the background",
+        "One song at a time, the one lined up next first, so the card is ready when it starts. {looked_up} looked up so far this time.",
+        Group::Suggestions,
+        SIDEBAR | PAGE,
+        |s| !s.suggest_sweep_off,
+        |s, on| s.suggest_sweep_off = !on,
+    )
+    .only_if(|s| !s.suggest_off),
+    switch(
+        "Gapless playback",
+        "The next song is lined up ahead of time so albums play without a pause between tracks.",
+        Group::Playback,
+        SIDEBAR | PAGE,
+        |s| !s.gapless_off,
+        |s, on| s.gapless_off = !on,
+    ),
+    control(
+        "Fade between songs",
+        "Each song fades out at its end and the next fades in. It dips and returns rather than overlapping two songs.",
+        Group::Playback,
+        SIDEBAR | PAGE,
+        Skratch::fade_picker,
+        Fit::Beside,
+    ),
+    control(
+        "Even out loudness",
+        "{loudness}",
+        Group::Playback,
+        SIDEBAR | PAGE,
+        Skratch::loudness_picker,
+        Fit::Beside,
+    ),
+    control(
+        "Theme",
+        "How Skratch looks. Theme files put in the themes folder join the list.",
+        Group::Theme,
+        SIDEBAR | PAGE,
+        Skratch::theme_picker,
+        Fit::Stack,
+    ),
+    switch(
+        "Tint with the cover",
+        "Panels and the page background take a little of the playing cover's colour.",
+        Group::Look,
+        SIDEBAR | PAGE,
+        |s| s.look.mood,
+        |s, on| s.look.mood = on,
+    ),
+    switch(
+        "Shadows and edges",
+        "Soft shadows under covers and a light edge on the player bar.",
+        Group::Look,
+        SIDEBAR | PAGE,
+        |s| s.look.depth,
+        |s, on| s.look.depth = on,
+    ),
+    switch(
+        "Film grain",
+        "A faint noise over everything; it hides banding in dark gradients.",
+        Group::Look,
+        SIDEBAR | PAGE,
+        |s| s.look.grain,
+        |s, on| s.look.grain = on,
+    ),
+    switch(
+        "Theme fonts",
+        "The theme's typefaces (DM Sans and DM Serif in Skratch Classic). Off: egui's default typeface.",
+        Group::Look,
+        SIDEBAR | PAGE,
+        |s| s.look.fonts,
+        |s, on| s.look.fonts = on,
+    ),
+    switch(
+        "Window buttons on the right",
+        "Close, maximise and minimise sit at the right end of the title bar, even in themes that put them on the left.",
+        Group::Look,
+        SIDEBAR | PAGE,
+        |s| s.look.buttons_right,
+        |s, on| s.look.buttons_right = on,
+    ),
+    switch(
+        "Animations",
+        "Master switch for everything below.",
+        Group::Effects,
+        SIDEBAR | PAGE,
+        |s| s.effects.animations,
+        |s, on| s.effects.animations = on,
+    ),
+    switch(
+        "Moving tonearm",
+        "It drops with a bounce, creeps inward as the song plays and lifts while you seek.",
+        Group::Effects,
+        SIDEBAR | PAGE,
+        |s| s.effects.needle,
+        |s, on| s.effects.needle = on,
+    )
+    .only_if(|s| s.effects.animations),
+    switch(
+        "Scratch the record",
+        "Dragging the seek bar turns the record.",
+        Group::Effects,
+        SIDEBAR | PAGE,
+        |s| s.effects.scratch,
+        |s, on| s.effects.scratch = on,
+    )
+    .only_if(|s| s.effects.animations),
+    switch(
+        "Lively seek bar",
+        "Playhead glow, bars that follow the bass, and the time under the pointer.",
+        Group::Effects,
+        SIDEBAR | PAGE,
+        |s| s.effects.seek_life,
+        |s, on| s.effects.seek_life = on,
+    )
+    .only_if(|s| s.effects.animations),
+    switch(
+        "Transitions",
+        "Pages and the Now playing views fade in, cards rise in, covers crossfade and play/pause morphs.",
+        Group::Effects,
+        SIDEBAR | PAGE,
+        |s| s.effects.transitions,
+        |s, on| s.effects.transitions = on,
+    )
+    .only_if(|s| s.effects.animations),
+    switch(
+        "Halo around the record",
+        "A soft glow in the song's colour around the record or cover on Now playing, swelling with the bass.",
+        Group::Effects,
+        SIDEBAR | PAGE | DRAWER,
+        |s| s.effects.halo,
+        |s, on| s.effects.halo = on,
+    ),
+    switch(
+        "Ambient light behind videos",
+        super::video::AMBIENT_HINT,
+        Group::Effects,
+        SIDEBAR | PAGE | DRAWER,
+        |s| s.video.ambient,
+        |s, on| s.video.ambient = on,
+    ),
+    control(
+        "Style",
+        "How the sound is drawn. Off shows nothing in its place.",
+        Group::Visualizer,
+        PAGE | DRAWER | FULL,
+        Skratch::viz_style_picker,
+        Fit::Row,
+    ),
+    switch(
+        "Show behind Up next and Library",
+        "Those lists have the visualizer, darkened, behind them.",
+        Group::Visualizer,
+        PAGE | DRAWER,
+        |s| s.visualizer.behind_lists,
+        |s, on| s.visualizer.behind_lists = on,
+    ),
+    switch(
+        "Spinning record",
+        "The record turns in the middle of the full-screen visualizer.",
+        Group::Visualizer,
+        PAGE | FULL,
+        |s| s.visualizer.record,
+        |s, on| s.visualizer.record = on,
+    ),
+    switch(
+        "Falling peak caps",
+        "Bright caps hang above the bars and drop slowly back down.",
+        Group::Visualizer,
+        PAGE | DRAWER | FULL,
+        |s| s.visualizer.peak_caps,
+        |s, on| s.visualizer.peak_caps = on,
+    ),
+    switch(
+        "Reflection (bars)",
+        "A faded copy of the bars beneath them.",
+        Group::Visualizer,
+        PAGE | DRAWER | FULL,
+        |s| s.visualizer.reflection,
+        |s, on| s.visualizer.reflection = on,
+    ),
+    switch(
+        "Lyrics",
+        "Show the lyrics over the visualizer, on its tab and full screen.",
+        Group::LyricDisplay,
+        PAGE | DRAWER | FULL,
+        |s| s.visualizer.lyrics,
+        |s, on| s.visualizer.lyrics = on,
+    ),
+    control(
+        "Lyrics at",
+        "Which side of the full-screen visualizer the lyrics sit on.",
+        Group::LyricDisplay,
+        PAGE | FULL,
+        |app, ui| {
+            let cfg = &mut app.state.visualizer;
+            for side in LyricSide::ALL {
+                ui.selectable_value(&mut cfg.lyric_side, side, side.title());
+            }
+        },
+        Fit::Row,
+    )
+    .only_if(|s| s.visualizer.lyrics),
+    switch(
+        "Fade lines away from the current one",
+        "Lines shrink and fade the further they are from the one being sung.",
+        Group::LyricDisplay,
+        PAGE | DRAWER,
+        |s| s.lyric_style.fade,
+        |s, on| s.lyric_style.fade = on,
+    ),
+    switch(
+        "Smaller, dimmer (ad-libs)",
+        "Words in (brackets) are drawn smaller and dimmer than the rest of the line.",
+        Group::LyricDisplay,
+        PAGE | DRAWER,
+        |s| s.lyric_style.ad_libs,
+        |s, on| s.lyric_style.ad_libs = on,
+    ),
+    switch(
+        "Show text effects ({wave|...})",
+        "Draw the effects written into the lyrics, such as {wave|these words}.",
+        Group::LyricDisplay,
+        PAGE | DRAWER,
+        |s| s.lyric_style.effects,
+        |s, on| s.lyric_style.effects = on,
+    ),
+    switch(
+        "Effects only on the line being sung",
+        "The other lines stay plain, like a lyric video.",
+        Group::LyricDisplay,
+        PAGE | DRAWER,
+        |s| s.lyric_style.effects_live_only,
+        |s, on| s.lyric_style.effects_live_only = on,
+    ),
+    switch(
+        "Animate effects",
+        "Rainbow, wave and shake move; off holds them still.",
+        Group::LyricDisplay,
+        PAGE | DRAWER,
+        |s| s.lyric_style.animate,
+        |s, on| s.lyric_style.animate = on,
+    ),
+    switch(
+        "Fill the sung line as it goes",
+        "The line being sung fills with the accent colour as the song reaches each word.",
+        Group::LyricDisplay,
+        PAGE | DRAWER,
+        |s| s.lyric_style.sweep,
+        |s, on| s.lyric_style.sweep = on,
+    ),
+    switch(
+        "Soft shadow behind the lyrics",
+        "A faint dark halo behind the text, so it reads over bright covers and moving bars.",
+        Group::LyricDisplay,
+        PAGE | DRAWER | FULL,
+        |s| s.lyric_style.shadow,
+        |s, on| s.lyric_style.shadow = on,
+    ),
+    switch(
+        "Say where the lyrics came from",
+        "A small line under the lyrics names where they were found, such as LRCLIB.",
+        Group::LyricDisplay,
+        PAGE | DRAWER,
+        |s| s.lyric_style.source,
+        |s, on| s.lyric_style.source = on,
+    ),
+    switch(
+        "Logo scratches when a line says \"scratch\"",
+        "The Skratch logo scrubs like a record when the line being sung says scratch.",
+        Group::LyricDisplay,
+        PAGE | DRAWER,
+        |s| s.lyric_style.logo_scratch,
+        |s, on| s.lyric_style.logo_scratch = on,
+    ),
+    control(
+        "Rhymes",
+        "Rhyming words are coloured alike: on every line, only on the one being sung, or nowhere.",
+        Group::LyricDisplay,
+        PAGE | DRAWER,
+        |app, ui| {
+            let style = &mut app.state.lyric_style;
+            for (shown, name) in [
+                (RhymeShow::Off, "Off"),
+                (RhymeShow::Current, "Current line"),
+                (RhymeShow::All, "All lines"),
+            ] {
+                ui.selectable_value(&mut style.rhymes, shown, name);
+            }
+        },
+        Fit::Row,
+    ),
 ];
 
-pub(super) const EFFECTS: [Toggle; 6] = [
-    Toggle {
-        label: "Animations",
-        hint: "Master switch for everything below.",
-        get: |s| s.effects.animations,
-        set: |s, on| s.effects.animations = on,
-        enabled: |_| true,
-    },
-    Toggle {
-        label: "Moving tonearm",
-        hint: "It drops with a bounce, creeps inward as the song plays and lifts while you seek.",
-        get: |s| s.effects.needle,
-        set: |s, on| s.effects.needle = on,
-        enabled: |s| s.effects.animations,
-    },
-    Toggle {
-        label: "Scratch the record",
-        hint: "Dragging the seek bar turns the record.",
-        get: |s| s.effects.scratch,
-        set: |s, on| s.effects.scratch = on,
-        enabled: |s| s.effects.animations,
-    },
-    Toggle {
-        label: "Lively seek bar",
-        hint: "Playhead glow, bars that follow the bass, and the time under the pointer.",
-        get: |s| s.effects.seek_life,
-        set: |s, on| s.effects.seek_life = on,
-        enabled: |s| s.effects.animations,
-    },
-    Toggle {
-        label: "Transitions",
-        hint: "Pages and the Now playing views fade in, cards rise in, covers crossfade and play/pause morphs.",
-        get: |s| s.effects.transitions,
-        set: |s, on| s.effects.transitions = on,
-        enabled: |s| s.effects.animations,
-    },
-    Toggle {
-        label: "Halo around the record",
-        hint: "A soft glow in the song's colour around the record or cover on Now playing, swelling with the bass.",
-        get: |s| s.effects.halo,
-        set: |s, on| s.effects.halo = on,
-        enabled: |_| true,
-    },
-];
+/// The settings of `group` that show in `place`, in order.
+pub(super) fn shown(place: Place, group: Group) -> impl Iterator<Item = &'static Setting> {
+    SETTINGS
+        .iter()
+        .filter(move |s| s.group == group && s.places & place as u8 != 0)
+}
 
-pub(super) const LOOK: [Toggle; 4] = [
-    Toggle {
-        label: "Tint with the cover",
-        hint: "Panels and the page background take a little of the playing cover's colour.",
-        get: |s| s.look.mood,
-        set: |s, on| s.look.mood = on,
-        enabled: |_| true,
-    },
-    Toggle {
-        label: "Shadows and edges",
-        hint: "Soft shadows under covers and a light edge on the player bar.",
-        get: |s| s.look.depth,
-        set: |s, on| s.look.depth = on,
-        enabled: |_| true,
-    },
-    Toggle {
-        label: "Film grain",
-        hint: "A faint noise over everything; it hides banding in dark gradients.",
-        get: |s| s.look.grain,
-        set: |s, on| s.look.grain = on,
-        enabled: |_| true,
-    },
-    Toggle {
-        label: "Theme fonts",
-        hint: "The theme's typefaces (DM Sans and DM Serif in Skratch Classic). Off: egui's default typeface.",
-        get: |s| s.look.fonts,
-        set: |s, on| s.look.fonts = on,
-        enabled: |_| true,
-    },
-];
+/// The groups with something to show in `place`, in order.
+pub(super) fn groups(place: Place) -> impl Iterator<Item = Group> {
+    Group::ALL
+        .into_iter()
+        .filter(move |&group| shown(place, group).next().is_some())
+}
 
 impl Skratch {
-    fn hint(&self, toggle: &Toggle) -> String {
-        toggle
+    fn hint(&self, setting: &Setting) -> String {
+        setting
             .hint
             .replace("{looked_up}", &self.suggest.looked_up.to_string())
+            .replace("{loudness}", self.state.loudness.hint())
     }
 
-    /// The sidebar's form of a toggle: a checkbox with its explanation on hover.
-    pub(super) fn check(&mut self, ui: &mut egui::Ui, toggle: &Toggle) {
-        let hint = self.hint(toggle);
-        let mut on = (toggle.get)(&self.state);
-        ui.add_enabled_ui((toggle.enabled)(&self.state), |ui| {
-            style::checkbox(ui, &mut on, toggle.label)
-        })
-        .inner
-        .on_hover_text(hint);
-        (toggle.set)(&mut self.state, on);
-    }
-
-    /// The page's form: a row with the explanation written out and a switch.
-    fn switch_row(&mut self, ui: &mut egui::Ui, toggle: &Toggle) {
-        let hint = self.hint(toggle);
-        let mut on = (toggle.get)(&self.state);
-        row(
-            ui,
-            (toggle.enabled)(&self.state),
-            toggle.label,
-            &hint,
-            |ui| {
-                style::switch(ui, &mut on);
-            },
-        );
-        (toggle.set)(&mut self.state, on);
-    }
-
-    /// A card of toggles, with a thin line between them.
-    fn switch_card<'a>(
-        &mut self,
-        ui: &mut egui::Ui,
-        title: &str,
-        toggles: impl IntoIterator<Item = &'a Toggle>,
-    ) {
-        card(ui, title, |ui| {
-            for (i, toggle) in toggles.into_iter().enumerate() {
-                if i > 0 {
-                    divider(ui);
-                }
-                self.switch_row(ui, toggle);
+    /// The short form, for the sidebar and the drawer: a checkbox, or the label followed by
+    /// the control, with the explanation on hover.
+    pub(super) fn compact(&mut self, ui: &mut egui::Ui, setting: &Setting) {
+        let hint = self.hint(setting);
+        let enabled = (setting.enabled)(&self.state);
+        match setting.kind {
+            Kind::Switch { get, set } => {
+                let mut on = get(&self.state);
+                ui.add_enabled_ui(enabled, |ui| style::checkbox(ui, &mut on, setting.label))
+                    .inner
+                    .on_hover_text(hint);
+                set(&mut self.state, on);
             }
-        });
+            Kind::Control {
+                draw,
+                fit: Fit::Stack,
+            } => {
+                ui.add_enabled_ui(enabled, |ui| {
+                    // the group's header already says it when the two are the same
+                    if setting.label != setting.group.title() {
+                        ui.label(setting.label).on_hover_text(&hint);
+                    }
+                    draw(self, ui);
+                });
+            }
+            Kind::Control { draw, .. } => {
+                ui.add_enabled_ui(enabled, |ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(setting.label);
+                        draw(self, ui);
+                    })
+                    .response
+                    .on_hover_text(hint);
+                });
+            }
+        }
+    }
+
+    /// Every setting of `group` that shows in `place`, in their short form.
+    pub(super) fn compact_group(&mut self, ui: &mut egui::Ui, place: Place, group: Group) {
+        for setting in shown(place, group) {
+            self.compact(ui, setting);
+        }
+    }
+
+    /// The page's form: a row with the explanation written out and the control on the right,
+    /// or under the explanation when it is more than one widget.
+    fn page_row(&mut self, ui: &mut egui::Ui, setting: &Setting) {
+        let hint = self.hint(setting);
+        let enabled = (setting.enabled)(&self.state);
+        match setting.kind {
+            Kind::Switch { get, set } => {
+                let mut on = get(&self.state);
+                row(ui, enabled, setting.label, &hint, |ui| {
+                    style::switch(ui, &mut on);
+                });
+                set(&mut self.state, on);
+            }
+            Kind::Control {
+                draw,
+                fit: Fit::Beside,
+            } => {
+                row(ui, enabled, setting.label, &hint, |ui| draw(self, ui));
+            }
+            Kind::Control { draw, fit } => {
+                ui.add_enabled_ui(enabled, |ui| {
+                    ui.add_space(10.0);
+                    text(ui, setting.label, &hint);
+                    ui.add_space(6.0);
+                    if fit == Fit::Row {
+                        ui.horizontal_wrapped(|ui| draw(self, ui));
+                    } else {
+                        draw(self, ui);
+                    }
+                    ui.add_space(10.0);
+                });
+            }
+        }
+    }
+
+    /// A card for each group on `page`, with a thin line between its settings.
+    fn group_cards(&mut self, ui: &mut egui::Ui, page: SettingsPage) {
+        for group in groups(Place::Page).filter(|g| g.page() == page) {
+            card(ui, group.title(), |ui| {
+                for (i, setting) in shown(Place::Page, group).enumerate() {
+                    if i > 0 {
+                        divider(ui);
+                    }
+                    self.page_row(ui, setting);
+                }
+                // actions that sit with a group's settings
+                if group == Group::Updates {
+                    divider(ui);
+                    self.update_row(ui);
+                }
+            });
+        }
     }
 
     pub(super) fn settings_ui(&mut self, ui: &mut egui::Ui) {
@@ -305,9 +726,34 @@ impl Skratch {
     }
 
     fn settings_page(&mut self, ui: &mut egui::Ui) {
-        match self.state.settings_page {
+        let page = self.state.settings_page;
+        match page {
+            SettingsPage::Appearance => {
+                // the theme's own settings take a second column when there is room for one
+                let width = ui.available_width();
+                let side = (width - CARD_WIDTH - GAP).min(CARD_WIDTH);
+                if side >= SIDE_MIN {
+                    ui.horizontal_top(|ui| {
+                        ui.spacing_mut().item_spacing.x = GAP;
+                        ui.vertical(|ui| {
+                            ui.set_width(CARD_WIDTH);
+                            self.group_cards(ui, page);
+                        });
+                        ui.vertical(|ui| {
+                            ui.set_width(side);
+                            self.theme_options_card(ui);
+                        });
+                    });
+                } else {
+                    ui.set_max_width(width.min(CARD_WIDTH));
+                    self.group_cards(ui, page);
+                    self.theme_options_card(ui);
+                }
+            }
+            _ => self.group_cards(ui, page),
+        }
+        match page {
             SettingsPage::General => {
-                card(ui, "Library lists", |ui| self.switch_row(ui, &DOUBLE_CLICK));
                 card(ui, "Setup", |ui| {
                     row(
                         ui,
@@ -321,68 +767,6 @@ impl Skratch {
                         },
                     );
                 });
-                card(ui, "Updates", |ui| {
-                    self.switch_row(ui, &UPDATE_CHECK);
-                    divider(ui);
-                    let hint = if self.updates.status.is_empty() {
-                        format!("This is version {}.", env!("CARGO_PKG_VERSION"))
-                    } else {
-                        self.updates.status.clone()
-                    };
-                    row(ui, true, "Look for a new version", &hint, |ui| {
-                        let check = egui::Button::new("Check now");
-                        if ui.add_enabled(!self.updates.checking, check).clicked() {
-                            self.check_for_updates();
-                        }
-                    });
-                });
-            }
-            SettingsPage::Lyrics => {
-                self.switch_card(
-                    ui,
-                    "Lyrics",
-                    [&LYRICS_ONLINE, &NETEASE, &GENIUS_LYRICS, &LYRICS_EMBED],
-                );
-                self.switch_card(ui, "Pictures", [&GENIUS_COVERS, &ARTIST_PHOTOS]);
-            }
-            SettingsPage::Suggestions => {
-                self.switch_card(ui, "Tags and covers", [&SUGGEST, &SWEEP]);
-            }
-            SettingsPage::Playback => {
-                card(ui, "Between songs", |ui| {
-                    self.switch_row(ui, &GAPLESS);
-                    divider(ui);
-                    row(ui, true, "Fade between songs", FADE_HINT, |ui| {
-                        self.fade_picker(ui)
-                    });
-                    divider(ui);
-                    let hint = self.state.loudness.hint();
-                    row(ui, true, "Even out loudness", hint, |ui| {
-                        self.loudness_picker(ui)
-                    });
-                });
-            }
-            SettingsPage::Appearance => {
-                // the theme's own settings take a second column when there is room for one
-                let width = ui.available_width();
-                let side = (width - CARD_WIDTH - GAP).min(CARD_WIDTH);
-                if side >= SIDE_MIN {
-                    ui.horizontal_top(|ui| {
-                        ui.spacing_mut().item_spacing.x = GAP;
-                        ui.vertical(|ui| {
-                            ui.set_width(CARD_WIDTH);
-                            self.appearance_cards(ui);
-                        });
-                        ui.vertical(|ui| {
-                            ui.set_width(side);
-                            self.theme_options_card(ui);
-                        });
-                    });
-                } else {
-                    ui.set_max_width(width.min(CARD_WIDTH));
-                    self.appearance_cards(ui);
-                    self.theme_options_card(ui);
-                }
             }
             SettingsPage::Library => self.library_settings(ui),
             SettingsPage::About => {
@@ -405,13 +789,23 @@ impl Skratch {
                     });
                 });
             }
+            _ => {}
         }
     }
 
-    fn appearance_cards(&mut self, ui: &mut egui::Ui) {
-        card(ui, "Theme", |ui| self.theme_picker(ui));
-        self.switch_card(ui, "Look", &LOOK);
-        self.switch_card(ui, "Effects", &EFFECTS);
+    /// Looks for a new version now, saying what the last look found.
+    fn update_row(&mut self, ui: &mut egui::Ui) {
+        let hint = if self.updates.status.is_empty() {
+            format!("This is version {}.", env!("CARGO_PKG_VERSION"))
+        } else {
+            self.updates.status.clone()
+        };
+        row(ui, true, "Look for a new version", &hint, |ui| {
+            let check = egui::Button::new("Check now");
+            if ui.add_enabled(!self.updates.checking, check).clicked() {
+                self.check_for_updates();
+            }
+        });
     }
 
     /// The settings the theme in use offers; each theme keeps its own.
@@ -561,17 +955,22 @@ fn row(
     ui.add_enabled_ui(enabled, |ui| {
         ui.add_space(10.0);
         ui.horizontal_top(|ui| {
-            let text = (ui.available_width() - CONTROL).max(160.0);
+            let width = (ui.available_width() - CONTROL).max(160.0);
             ui.vertical(|ui| {
-                ui.set_width(text);
-                ui.label(RichText::new(label).size(14.5).color(style::cream()));
-                ui.add_space(1.0);
-                ui.label(RichText::new(hint).size(12.5).color(style::cream_dim()));
+                ui.set_width(width);
+                text(ui, label, hint);
             });
             ui.with_layout(Layout::right_to_left(Align::Min), control);
         });
         ui.add_space(10.0);
     });
+}
+
+/// A setting's name with its explanation beneath.
+fn text(ui: &mut egui::Ui, label: &str, hint: &str) {
+    ui.label(RichText::new(label).size(14.5).color(style::cream()));
+    ui.add_space(1.0);
+    ui.label(RichText::new(hint).size(12.5).color(style::cream_dim()));
 }
 
 fn divider(ui: &mut egui::Ui) {
@@ -583,4 +982,27 @@ fn divider(ui: &mut egui::Ui) {
         egui::Stroke::new(1.0_f32, style::edge().gamma_multiply(0.6)),
     );
     ui.add_space(1.0);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_setting_has_a_hint_and_is_on_the_page() {
+        for setting in SETTINGS {
+            assert!(!setting.hint.is_empty(), "{} has no hint", setting.label);
+            assert!(
+                setting.places & PAGE != 0,
+                "{} is not on the page",
+                setting.label
+            );
+        }
+        // nothing is left out of the groups the places walk through
+        let listed: usize = Group::ALL
+            .iter()
+            .map(|&g| shown(Place::Page, g).count())
+            .sum();
+        assert_eq!(listed, SETTINGS.len());
+    }
 }

@@ -886,7 +886,8 @@ fn wordmark(p: &Painter, left_center: Pos2, accent: Color32, scratch: Option<f32
 /// buttons and a gear for the Settings page. Returns whether the gear was clicked.
 ///
 /// `scratch` is how far (0 to 1) the logo's scratch show has got, if one is running;
-/// `settings_open` lights the gear while the Settings page is showing.
+/// `settings_open` lights the gear while the Settings page is showing; `buttons_right` puts the
+/// window buttons on the right whatever side the theme gives them.
 pub fn title_bar(
     ui: &mut Ui,
     logo: &egui::TextureHandle,
@@ -894,6 +895,7 @@ pub fn title_bar(
     now: &str,
     scratch: Option<f32>,
     settings_open: bool,
+    buttons_right: bool,
 ) -> bool {
     let ctx = ui.ctx().clone();
     let rect = ui.max_rect();
@@ -910,7 +912,7 @@ pub fn title_bar(
         ctx.send_viewport_cmd(ViewportCommand::Maximized(!maximized));
     }
     let p = ui.painter().clone();
-    let buttons = WindowButtons::new(rect);
+    let buttons = WindowButtons::new(rect, buttons_right);
     let mark = Rect::from_center_size(
         Pos2::new(rect.left() + 32.0 + buttons.lead(), rect.center().y),
         logo.size_vec2() * (30.0 / logo.size_vec2().y),
@@ -1056,11 +1058,11 @@ struct WindowButtons {
 }
 
 impl WindowButtons {
-    fn new(rect: Rect) -> Self {
+    fn new(rect: Rect, force_right: bool) -> Self {
         use crate::theme::{ButtonStyle, Side};
         let layout = &theme().layout;
         let lights = layout.window_button_style == ButtonStyle::TrafficLights;
-        let left = layout.window_buttons == Side::Left;
+        let left = layout.window_buttons == Side::Left && !force_right;
         let (inset, step, hit) = if lights {
             (22.0, 20.0, 18.0)
         } else {

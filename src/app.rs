@@ -243,6 +243,8 @@ pub struct Skratch {
     replay: VecDeque<PlayerEvent>,
     duration: f64,
     view: View,
+    /// The page Settings was opened from.
+    before_settings: View,
     sort: Sort,
     descending: bool,
     search: String,
@@ -304,6 +306,14 @@ pub struct Skratch {
     /// glass panels are drawn before the page, so they frost last frame's.
     halo_now: Option<(egui::Pos2, Vec<(f32, Color32)>)>,
     halo_last: Option<(egui::Pos2, Vec<(f32, Color32)>)>,
+    /// The visualizer's bars this frame and last, for glass drawn over them.
+    bars_now: Option<egui::Mesh>,
+    bars_last: Option<egui::Mesh>,
+    /// The Video tab's box, when its ambient glow lies under the panels' glass.
+    ambient_now: Option<egui::Rect>,
+    ambient_last: Option<egui::Rect>,
+    /// A place under the Now playing page's content, for what glows behind it.
+    page_slot: Option<egui::layers::ShapeIdx>,
     grain: egui::TextureHandle,
     spin: f32,
     spin_speed: f32,
@@ -424,6 +434,7 @@ impl Skratch {
             replay: VecDeque::new(),
             duration: 0.0,
             view: View::Tracks,
+            before_settings: View::Tracks,
             sort: Sort::Album,
             descending: false,
             search: String::new(),
@@ -462,6 +473,11 @@ impl Skratch {
             halo_slot: None,
             halo_now: None,
             halo_last: None,
+            bars_now: None,
+            bars_last: None,
+            ambient_now: None,
+            ambient_last: None,
+            page_slot: None,
             grain: style::grain_texture(&cc.egui_ctx),
             spin: 0.0,
             spin_speed: 0.0,
@@ -1147,6 +1163,15 @@ impl Skratch {
 
     /// Switches the main area to another page, dropping the selection.
     fn show_view(&mut self, view: View) {
+        // Settings a second time, from the gear or the sidebar, goes back to where it was opened
+        let view = match (self.view, view) {
+            (View::Settings, View::Settings) => self.before_settings,
+            (from, View::Settings) => {
+                self.before_settings = from;
+                view
+            }
+            _ => view,
+        };
         self.view = view;
         self.selected_group = None;
         self.selected.clear();
@@ -1339,22 +1364,11 @@ impl Skratch {
                 .weak(),
         );
         section(ui, "SETTINGS", true);
-        for toggle in settings::SIDEBAR {
-            self.check(ui, toggle);
+        for group in settings::groups(settings::Place::Sidebar) {
+            ui.collapsing(group.title(), |ui| {
+                self.compact_group(ui, settings::Place::Sidebar, group);
+            });
         }
-        ui.collapsing("Playback", |ui| self.playback_settings(ui));
-        ui.collapsing("Effects", |ui| {
-            for toggle in &settings::EFFECTS {
-                self.check(ui, toggle);
-            }
-        });
-        ui.collapsing("Look", |ui| {
-            self.theme_picker(ui);
-            ui.add_space(4.0);
-            for toggle in &settings::LOOK {
-                self.check(ui, toggle);
-            }
-        });
         if ui.button("Run setup again").clicked() {
             self.open_setup(false);
         }
@@ -1480,12 +1494,21 @@ impl Skratch {
                 se: 0,
             });
         let settings_open = self.view == View::Settings;
+        let buttons_right = self.state.look.buttons_right;
         let gear = egui::TopBottomPanel::top("titlebar")
             .exact_height(44.0)
             .show_separator_line(!style::theme().layout.floating_panels)
             .frame(frame)
             .show_inside(ui, |ui| {
-                style::title_bar(ui, &self.logo, self.accent, &now, scratch, settings_open)
+                style::title_bar(
+                    ui,
+                    &self.logo,
+                    self.accent,
+                    &now,
+                    scratch,
+                    settings_open,
+                    buttons_right,
+                )
             })
             .inner;
         if gear {
@@ -3421,6 +3444,8 @@ impl eframe::App for Skratch {
             .corner_radius(CornerRadius::same(radius));
         self.halo_slot = None;
         self.halo_last = self.halo_now.take();
+        self.bars_last = self.bars_now.take();
+        self.ambient_last = self.ambient_now.take();
         egui::CentralPanel::default().frame(root).show(ctx, |ui| {
             if self.viz.full {
                 self.viz_screen(ui);

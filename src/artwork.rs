@@ -3,11 +3,43 @@ use eframe::egui::{self, Color32, ColorImage, TextureHandle, TextureId};
 use std::{
     collections::{HashMap, HashSet, VecDeque},
     path::{Path, PathBuf},
-    sync::mpsc::{self, Receiver, SyncSender},
+    sync::mpsc::{self, Receiver, SyncSender, TryRecvError},
     time::SystemTime,
 };
 
 type Loaded = (PathBuf, Option<(ColorImage, Color32, ColorImage)>);
+
+/// Pixels a side of the big cover on Now playing; the lists use small copies.
+const LARGE: u32 = 1024;
+
+/// The middle square of `image`, at most `side` pixels a side. Covers are shown in squares,
+/// and a 16:9 YouTube thumbnail would be squashed.
+fn square(image: &image::DynamicImage, side: u32) -> image::DynamicImage {
+    let (w, h) = (image.width(), image.height());
+    let s = w.min(h);
+    image
+        .crop_imm((w - s) / 2, (h - s) / 2, s, s)
+        .thumbnail(side, side)
+}
+
+fn colour_image(image: &image::DynamicImage) -> ColorImage {
+    let image = image.to_rgba8();
+    ColorImage::from_rgba_unmultiplied(
+        [image.width() as usize, image.height() as usize],
+        image.as_raw(),
+    )
+}
+
+/// Decodes a cover from memory, refusing absurd sizes.
+fn decode(bytes: &[u8]) -> Option<image::DynamicImage> {
+    let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes))
+        .with_guessed_format()
+        .ok()?;
+    let mut limits = image::Limits::default();
+    limits.max_alloc = Some(128 * 1024 * 1024);
+    reader.limits(limits);
+    reader.decode().ok()
+}
 
 pub struct Artwork {
     requests: SyncSender<PathBuf>,
@@ -21,6 +53,9 @@ pub struct Artwork {
     stamps: HashMap<PathBuf, Option<SystemTime>>,
     /// Covers asked for since the last `drain`, i.e. roughly what one frame shows.
     touched: usize,
+    /// The one full-size cover kept, by its small copy's path; `None` when it has none.
+    large: Option<(PathBuf, Option<TextureHandle>)>,
+    large_job: Option<(PathBuf, Receiver<Option<ColorImage>>)>,
 }
 
 /// Textures kept at least; a big window shows more than this, so it also grows with the screen.
@@ -40,12 +75,7 @@ impl Artwork {
                     .ok()
                     .and_then(|reader| reader.decode().ok())
                     .map(|image| {
-                        // Covers are shown in squares; a 16:9 YouTube thumbnail would be squashed.
-                        let (w, h) = (image.width(), image.height());
-                        let side = w.min(h);
-                        let image = image
-                            .crop_imm((w - side) / 2, (h - side) / 2, side, side)
-                            .thumbnail(256, 256);
+                        let image = square(&image, 256);
                         // The bar is about ten times wider than tall, so a horizontal strip
                         // from the lower middle of the cover fits it without stretching, and
                         // shrunk to a few pixels it becomes a soft glow under linear filtering.
@@ -55,11 +85,7 @@ impl Artwork {
                             .resize_exact(48, 5, image::imageops::FilterType::Triangle)
                             .to_rgba8();
                         let glow = ColorImage::from_rgba_unmultiplied([48, 5], glow.as_raw());
-                        let image = image.to_rgba8();
-                        let image = ColorImage::from_rgba_unmultiplied(
-                            [image.width() as usize, image.height() as usize],
-                            image.as_raw(),
-                        );
+                        let image = colour_image(&image);
                         let accent = style::dominant(&image);
                         (image, accent, glow)
                     });
@@ -79,6 +105,8 @@ impl Artwork {
             order: VecDeque::new(),
             stamps: HashMap::new(),
             touched: 0,
+            large: None,
+            large_job: None,
         }
     }
 
@@ -96,6 +124,9 @@ impl Artwork {
     }
 
     fn forget(&mut self, path: &Path) {
+        if self.large.as_ref().is_some_and(|(p, _)| p == path) {
+            self.large = None;
+        }
         self.textures.remove(path);
         self.accents.remove(path);
         self.glows.remove(path);
@@ -150,6 +181,56 @@ impl Artwork {
             self.stamps.insert(path.to_path_buf(), modified(path));
         }
         None
+    }
+
+    /// The cover at `thumbnail` at full size, for the big view; the small copy stands in while
+    /// it loads and when the song has no bigger picture. Only one is kept.
+    pub fn large(
+        &mut self,
+        ctx: &egui::Context,
+        thumbnail: &Path,
+        track: &Path,
+    ) -> Option<TextureId> {
+        if let Some((path, rx)) = &self.large_job
+            && path == thumbnail
+        {
+            let image = match rx.try_recv() {
+                Ok(image) => image,
+                Err(TryRecvError::Empty) => return self.texture(thumbnail),
+                Err(TryRecvError::Disconnected) => None,
+            };
+            let options = egui::TextureOptions {
+                // shown well below 1024 pixels, so mipmaps keep it from shimmering
+                mipmap_mode: Some(egui::TextureFilter::Linear),
+                ..egui::TextureOptions::LINEAR
+            };
+            let name = format!("large:{}", thumbnail.display());
+            let texture = image.map(|image| ctx.load_texture(name, image, options));
+            self.large = Some((thumbnail.to_path_buf(), texture));
+            self.large_job = None;
+        }
+        match &self.large {
+            Some((path, texture)) if path == thumbnail => {
+                return match texture {
+                    Some(texture) => Some(texture.id()),
+                    None => self.texture(thumbnail),
+                };
+            }
+            _ => {}
+        }
+        if self.large_job.as_ref().is_none_or(|(p, _)| p != thumbnail) {
+            let (tx, rx) = mpsc::channel();
+            let (thumb, track, ctx) = (thumbnail.to_path_buf(), track.to_path_buf(), ctx.clone());
+            std::thread::spawn(move || {
+                let image = skratch::library::full_cover(&thumb, &track)
+                    .and_then(|bytes| decode(&bytes))
+                    .map(|image| colour_image(&square(&image, LARGE)));
+                let _ = tx.send(image);
+                ctx.request_repaint();
+            });
+            self.large_job = Some((thumbnail.to_path_buf(), rx));
+        }
+        self.texture(thumbnail)
     }
 
     /// The blurred backdrop for a cover that has already been loaded.

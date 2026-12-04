@@ -446,9 +446,30 @@ impl Skratch {
         }
     }
 
+    /// A floating pane of the theme's glass over `card`: a soft shadow if `shadow`, the frosted
+    /// backdrop, the panel tint, the shine along its top and a thin rim.
+    pub(super) fn glass_card(&self, ui: &egui::Ui, card: Rect, round: u8, shadow: bool) {
+        let glass = &style::theme().glass;
+        if shadow {
+            let shadow = egui::Shadow {
+                offset: [0, 10],
+                blur: 34,
+                spread: 0,
+                color: Color32::from_black_alpha(style::alpha(glass.shadow * 0.55)),
+            };
+            ui.painter().add(shadow.as_shape(card, round));
+        }
+        self.frost(ui, card, round);
+        ui.painter().rect_filled(card, round, style::sidebar());
+        style::glass_shine(ui.painter(), card, f32::from(round));
+        let rim = egui::Stroke::new(1.0_f32, Color32::from_white_alpha(style::alpha(glass.rim)));
+        ui.painter()
+            .rect_stroke(card, round, rim, egui::StrokeKind::Inside);
+    }
+
     /// Frosted glass over `card`: the backdrop is painted again inside it, hiding the halo's
     /// sharp rings under the glass, and the halo goes back on top softened.
-    pub(super) fn frost(&self, ui: &egui::Ui, card: Rect, radius: u8) {
+    pub(super) fn frost(&self, ui: &egui::Ui, card: Rect, radius: impl Into<CornerRadius>) {
         let soft = style::theme().glass.frost;
         // always frosted, halo or not: switching it on only when the swelling halo came near
         // made the whole panel flash with the bass
@@ -457,7 +478,7 @@ impl Skratch {
         }
         let b = &self.backdrop;
         let window = b.rect.unwrap_or(card);
-        let round = CornerRadius::same(radius);
+        let round = radius.into();
         // the part of the window's picture that lies under the card
         let under = |full: Rect| {
             let at = |p: egui::Pos2| {
@@ -484,9 +505,34 @@ impl Skratch {
                 .rect_filled(card, round, Color32::from_black_alpha(dim));
         }
         let painter = ui.painter().with_clip_rect(card);
+        if let Some(glow) = self
+            .ambient_last
+            .and_then(|video| self.ambient_shape(video, card, round, super::video::AMBIENT_OUT))
+        {
+            painter.add(glow);
+        }
         if let Some((centre, discs)) = &self.halo_last {
             for &(r, colour) in discs {
                 painter.add(style::soft_disc(*centre, r, soft, colour));
+            }
+        }
+        // the visualizer's bars are quads, four vertices each; under glass they blur
+        let reach = card.expand(soft);
+        for quad in self
+            .bars_last
+            .iter()
+            .flat_map(|m| m.vertices.chunks_exact(4))
+        {
+            let bar = Rect::from_points(&quad.iter().map(|v| v.pos).collect::<Vec<_>>());
+            if bar.intersects(reach) {
+                // epaint blurs no wider than a shape's narrowest side, so each bar is widened
+                // first, and dimmed to carry the same light spread over more room
+                let spread = bar.width() / (bar.width() + soft);
+                let colour = quad[0].color.gamma_multiply(spread.max(0.3));
+                painter.add(
+                    egui::epaint::RectShape::filled(bar.expand(soft / 2.0), 0, colour)
+                        .with_blur_width(soft),
+                );
             }
         }
     }

@@ -1,6 +1,10 @@
 //! The "Now playing" page: a big spinning record next to a panel the user can switch
 //! between the track details, the queue and the whole library.
-use super::{Action, Skratch, lyricview, matches_query, shown};
+use super::{
+    Action, Skratch, lyricview, matches_query,
+    settings::{Group, Place},
+    shown,
+};
 use crate::{
     state::{NowPanel, RhymeShow, Source, VizStyle},
     style,
@@ -162,6 +166,9 @@ impl Reveal {
     }
 }
 
+/// Room between a glass drawer and the window's edges, and between it and its tab.
+const GLASS_GAP: f32 = 8.0;
+
 /// The tab row the settings gear rests at the end of.
 #[derive(Clone, Copy)]
 struct GearRow {
@@ -242,10 +249,10 @@ impl DrawerLayout {
 }
 
 /// A section title in the drawer: big, centred, over a thin rule.
-fn drawer_title(ui: &mut egui::Ui, text: &str) {
+fn drawer_title(ui: &mut egui::Ui, group: Group) {
     ui.vertical_centered(|ui| {
         ui.label(
-            RichText::new(text)
+            RichText::new(group.title().to_uppercase())
                 .size(15.0)
                 .strong()
                 .color(style::cream()),
@@ -286,7 +293,7 @@ impl Skratch {
             let art = track
                 .artwork
                 .as_deref()
-                .and_then(|path| self.art.texture(path));
+                .and_then(|path| self.art.large(ui.ctx(), path, &track.path));
             let label = style::seed_color(&format!("{}{}", track.artist, track.album));
             self.reveal = self.panel_reveal(ui.ctx());
             let panel_now = self.state.now_panel;
@@ -469,6 +476,8 @@ impl Skratch {
     /// `edge` is the whole area the page has, which the settings drawer slides out within.
     fn panel_ui(&mut self, ui: &mut egui::Ui, track: &Track, edge: Rect) {
         let panel = self.state.now_panel;
+        // under everything on the page, the tab row too: the video's glow spreads behind it
+        self.page_slot = Some(ui.painter().add(egui::Shape::Noop));
         // the gear rests at the panel's edge, past the tabs (the row's own rect stops at them)
         let right = ui.available_rect_before_wrap().right();
         // the row is a fixed strip, so tabs pushed past its end cannot widen the page under it
@@ -501,17 +510,41 @@ impl Skratch {
             NowPanel::UpNext | NowPanel::Library => {
                 // the visualizer keeps running behind the list, under a wash that is darkest
                 // at the top and clears towards the end of the list
+                let glass = style::theme().glass.enabled;
+                // in a glass theme the list sits on a pane of it, inset like the drawer's card
+                let card = if glass {
+                    area.with_max_y(area.bottom() - GLASS_GAP)
+                } else {
+                    area
+                };
                 if self.state.visualizer.behind_lists
                     && self.state.visualizer.shown
                     && !self.ring_on_record()
                 {
                     ui.scope(|ui| {
                         ui.multiply_opacity(reveal.uniform());
-                        self.viz_panel(ui, area, 1.0);
-                        style::scrim_down(&ui.painter().with_clip_rect(area), area, 10.0, 160);
+                        self.viz_panel(ui, card, 1.0);
+                        // under glass the bars show through frosted instead
+                        if !glass {
+                            let painter = ui.painter().with_clip_rect(area);
+                            style::scrim_down(&painter, area, 10.0, 160);
+                        }
                     });
                 }
-                ui.scope(|ui| {
+                let inner = if glass {
+                    ui.scope(|ui| {
+                        ui.multiply_opacity(reveal.uniform());
+                        let round = style::theme().shape.panel_radius;
+                        self.glass_card(ui, card, round, true);
+                        // darker than the drawer: the bars fill the whole pane, under text
+                        let shade = egui::Color32::from_black_alpha(110);
+                        ui.painter().rect_filled(card, round, shade);
+                    });
+                    card.shrink(10.0)
+                } else {
+                    area
+                };
+                ui.scope_builder(egui::UiBuilder::new().max_rect(inner), |ui| {
                     ui.multiply_opacity(1.0 - 0.6 * self.drawer.out);
                     self.panel_list(ui, panel);
                 });
@@ -979,15 +1012,30 @@ impl Skratch {
                 // the whole strip belongs to the drawer, so clicks on it miss what is beneath
                 ui.allocate_rect(layout.block.translate(shift), Sense::hover());
                 ui.allocate_rect(layout.tab.translate(shift), Sense::hover());
-                style::drawer_shadow(ui.painter(), layout.backing.translate(shift));
-                style::drawer_backing(ui.painter(), layout.backing.translate(shift));
-                style::drawer_tab(ui.painter(), layout.tab.translate(shift), layout.tab_round);
-                style::drawer_outline(
-                    ui.painter(),
-                    layout.backing.translate(shift),
-                    layout.tab.translate(shift),
-                    layout.tab_round,
-                );
+                let (backing, tab) = (layout.backing.translate(shift), layout.tab.translate(shift));
+                let theme = style::theme();
+                if theme.glass.enabled {
+                    // a floating card with round corners like the sidebar's, and the tab a
+                    // round glass button beside it
+                    let card = Rect::from_min_max(
+                        pos2(backing.left(), backing.top() + GLASS_GAP),
+                        backing.max - vec2(GLASS_GAP, GLASS_GAP),
+                    );
+                    // centred on the gear, with a gap before the card
+                    let tab = Rect::from_center_size(
+                        layout.gear_at(out),
+                        vec2(tab.width() - GLASS_GAP, tab.height()),
+                    );
+                    let pill = (tab.height() / 2.0) as u8;
+                    self.glass_card(ui, card, theme.shape.panel_radius, true);
+                    // no shadow on a button this small: epaint draws a blur that wide as streaks
+                    self.glass_card(ui, tab, pill, false);
+                } else {
+                    style::drawer_shadow(ui.painter(), backing);
+                    style::drawer_backing(ui.painter(), backing);
+                    style::drawer_tab(ui.painter(), tab, layout.tab_round);
+                    style::drawer_outline(ui.painter(), backing, tab, layout.tab_round);
+                }
                 if gear {
                     // the gear stays fully there while the drawer fades in around it
                     let mut painter = ui.painter().clone();
@@ -1011,13 +1059,16 @@ impl Skratch {
         }
     }
 
-    /// What the drawer holds: a section each for the visualizer and the lyrics. Returns whether
+    /// What the drawer holds: a section each for the visualizer, the effects and the lyrics. Returns whether
     /// something was chosen that should put it away.
     fn drawer_contents(&mut self, ui: &mut egui::Ui, track: &Track) -> bool {
-        drawer_title(ui, "VISUALIZER");
+        drawer_title(ui, Group::Visualizer);
         self.viz_menu(ui, false);
         ui.add_space(16.0);
-        drawer_title(ui, "LYRICS");
+        drawer_title(ui, Group::Effects);
+        self.compact_group(ui, Place::Drawer, Group::Effects);
+        ui.add_space(16.0);
+        drawer_title(ui, Group::LyricDisplay);
         let acted = self.lyrics_menu(ui, track);
         acted || self.viz.full
     }
@@ -1069,8 +1120,6 @@ impl Skratch {
     fn lyrics_menu(&mut self, ui: &mut egui::Ui, track: &Track) -> bool {
         let dir = self.data_dir.join("lyrics");
         let mut acted = false;
-        style::checkbox(ui, &mut self.state.visualizer.lyrics, "Lyrics")
-            .on_hover_text("Show the lyrics over the visualizer, on its tab and full screen");
         self.lyric_style_menu(ui);
         ui.separator();
         ui.horizontal_wrapped(|ui| {
@@ -1191,38 +1240,11 @@ impl Skratch {
         acted
     }
 
-    /// Every effect on the lyrics panel can be switched off here.
+    /// Whether the lyrics show, and every effect on them, which can each be switched off.
     fn lyric_style_menu(&mut self, ui: &mut egui::Ui) {
-        let style = &mut self.state.lyric_style;
-        style::checkbox(ui, &mut style.fade, "Fade lines away from the current one");
-        style::checkbox(ui, &mut style.ad_libs, "Smaller, dimmer (ad-libs)");
-        style::checkbox(ui, &mut style.effects, "Show text effects ({wave|...})");
-        style::checkbox(
-            ui,
-            &mut style.effects_live_only,
-            "Effects only on the line being sung",
-        );
-        style::checkbox(ui, &mut style.animate, "Animate effects");
-        style::checkbox(ui, &mut style.sweep, "Fill the sung line as it goes");
-        style::checkbox(ui, &mut style.shadow, "Soft shadow behind the text");
-        style::checkbox(ui, &mut style.source, "Say where the lyrics came from");
-        style::checkbox(
-            ui,
-            &mut style.logo_scratch,
-            "Logo scratches when a line says \"scratch\"",
-        );
-        ui.horizontal_wrapped(|ui| {
-            ui.label("Rhymes");
-            for (shown, name) in [
-                (RhymeShow::Off, "Off"),
-                (RhymeShow::Current, "Current line"),
-                (RhymeShow::All, "All lines"),
-            ] {
-                ui.selectable_value(&mut style.rhymes, shown, name);
-            }
-        });
+        self.compact_group(ui, Place::Drawer, Group::LyricDisplay);
         if ui.button("Reset display").clicked() {
-            *style = Default::default();
+            self.state.lyric_style = Default::default();
         }
     }
 
@@ -1316,12 +1338,31 @@ impl Skratch {
         });
         let room = (ui.available_height() - 96.0).max(80.0);
         style::scroll().max_height(room).show(ui, |ui| {
-            ui.add(
-                egui::TextEdit::multiline(&mut text)
-                    .id(id)
-                    .desired_width(f32::INFINITY)
-                    .desired_rows(14),
-            );
+            ui.scope(|ui| {
+                // capsule corners on a box this tall cut into its first lines, so it takes card corners
+                let shape = &style::theme().shape;
+                let radius = shape.widget_radius.min(shape.card_radius);
+                let round = egui::CornerRadius::same(radius);
+                // and room enough that the first letters clear the curve (egui's 4 by 2 for Classic)
+                let inset = (radius * 3 / 10) as i8;
+                let w = &mut ui.visuals_mut().widgets;
+                for state in [
+                    &mut w.noninteractive,
+                    &mut w.inactive,
+                    &mut w.hovered,
+                    &mut w.active,
+                    &mut w.open,
+                ] {
+                    state.corner_radius = round;
+                }
+                ui.add(
+                    egui::TextEdit::multiline(&mut text)
+                        .id(id)
+                        .desired_width(f32::INFINITY)
+                        .desired_rows(14)
+                        .margin(egui::Margin::symmetric(inset.max(4), inset.max(2))),
+                );
+            });
         });
         let (mut save, mut cancel, mut stamp) = (false, false, stamp_key);
         ui.horizontal(|ui| {

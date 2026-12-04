@@ -1,7 +1,11 @@
 //! The spectrum visualizer: a panel on the Now playing page, and a full-screen view with or
 //! without the record. The spectrum is analysed ahead of playback (see `analysis`), so drawing
 //! only reads numbers and smooths them into bars that jump up and fall back.
-use super::{Skratch, style};
+use super::{
+    Skratch,
+    settings::{self, Group, Place},
+    style,
+};
 use crate::state::{LyricSide, Visualizer, VizStyle};
 use eframe::egui::{self, Align2, Color32, FontId, Mesh, Painter, Pos2, Rect, Stroke, pos2, vec2};
 use skratch::{
@@ -71,7 +75,7 @@ impl Viz {
         beat: f32,
         strength: f32,
         hole: Option<f32>,
-    ) {
+    ) -> Mesh {
         // themes that keep the accent for controls draw faint white bars instead
         let look = &style::theme().visualizer;
         let accent = match look.color {
@@ -85,8 +89,14 @@ impl Viz {
         // a soft glow in the middle that swells with the bass
         let centre = rect.center();
         let size = rect.width().min(rect.height());
-        for (grow, alpha) in [(0.55, 0.03), (0.4, 0.04), (0.27, 0.05)] {
-            painter.circle_filled(centre, size * (grow + 0.06 * beat), tint(accent, alpha));
+        // soft-edged and no wider than the panel, so its edge never shows as a cut
+        for (grow, alpha) in [(0.34, 0.03), (0.25, 0.04), (0.16, 0.05)] {
+            painter.add(style::soft_disc(
+                centre,
+                size * (grow + 0.04 * beat),
+                size * 0.1,
+                tint(accent, alpha),
+            ));
         }
         let gradient = |mesh: &mut Mesh, quad: [Pos2; 4], colours: [Color32; 4]| {
             let at = mesh.vertices.len() as u32;
@@ -239,7 +249,8 @@ impl Viz {
                 }
             }
         }
-        painter.add(egui::Shape::mesh(mesh));
+        painter.add(egui::Shape::mesh(mesh.clone()));
+        mesh
     }
 }
 
@@ -262,8 +273,11 @@ impl Skratch {
         self.viz_step(ui.ctx());
         let painter = ui.painter().with_clip_rect(rect);
         let cfg = self.state.visualizer.clone();
-        self.viz
+        let bars = self
+            .viz
             .paint(&painter, rect, &cfg, self.accent, self.beat, strength, None);
+        // glass over the bars shows them softened (see `frost`)
+        self.bars_now = Some(bars);
     }
 
     /// The ring style, drawn around the record at `centre` (radius `r`) on the Now playing page.
@@ -286,45 +300,32 @@ impl Skratch {
         );
     }
 
+    /// The visualizer's styles; picking one also switches it back on. Full screen has no Off.
+    pub(super) fn viz_style_picker(&mut self, ui: &mut egui::Ui) {
+        let full = self.viz.full;
+        let cfg = &mut self.state.visualizer;
+        for choice in VizStyle::ALL {
+            let selected = cfg.style == choice && (cfg.shown || full);
+            if ui.selectable_label(selected, choice.title()).clicked() {
+                cfg.style = choice;
+                cfg.shown = true;
+            }
+        }
+        if !full && ui.selectable_label(!cfg.shown, "Off").clicked() {
+            cfg.shown = false;
+        }
+    }
+
     /// The visualizer's options, for the settings drawer and the full-screen controls (which
     /// also have what only makes sense there: the lyrics and record on the screen).
     pub(super) fn viz_menu(&mut self, ui: &mut egui::Ui, full: bool) {
-        let cfg = &mut self.state.visualizer;
-        ui.horizontal(|ui| {
-            for choice in VizStyle::ALL {
-                // picking a style also switches the visualizer back on
-                let selected = cfg.style == choice && (cfg.shown || full);
-                if ui.selectable_label(selected, choice.title()).clicked() {
-                    cfg.style = choice;
-                    cfg.shown = true;
-                }
-            }
-            if !full && ui.selectable_label(!cfg.shown, "Off").clicked() {
-                cfg.shown = false;
-            }
-        });
         if full {
-            // the drawer has these with the rest of the lyrics' own options
-            style::checkbox(ui, &mut cfg.lyrics, "Lyrics");
-            style::checkbox(
-                ui,
-                &mut self.state.lyric_style.shadow,
-                "Soft shadow behind lyrics",
-            );
-            ui.add_enabled_ui(cfg.lyrics, |ui| {
-                ui.horizontal(|ui| {
-                    ui.label("Lyrics at");
-                    for side in LyricSide::ALL {
-                        ui.selectable_value(&mut cfg.lyric_side, side, side.title());
-                    }
-                });
-            });
-            style::checkbox(ui, &mut cfg.record, "Spinning record");
+            for group in settings::groups(Place::Full) {
+                self.compact_group(ui, Place::Full, group);
+            }
         } else {
-            style::checkbox(ui, &mut cfg.behind_lists, "Show behind Up next and Library");
+            self.compact_group(ui, Place::Drawer, Group::Visualizer);
         }
-        style::checkbox(ui, &mut cfg.peak_caps, "Falling peak caps");
-        style::checkbox(ui, &mut cfg.reflection, "Reflection (bars)");
         let mut reset = false;
         ui.horizontal_wrapped(|ui| {
             reset = ui.button("Reset visualizer").clicked();

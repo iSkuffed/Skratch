@@ -10,8 +10,149 @@ use skratch::{
 };
 use std::{path::PathBuf, time::Duration};
 
+/// What the ambient light switch does, wherever it is.
+pub(super) const AMBIENT_HINT: &str =
+    "A soft glow in the video's colours fills the bars beside the picture and spills round it.";
+
 /// The most pixels across or down that are decoded, however big the window is.
 const MAX_SIDE: (u32, u32) = (1920, 1080);
+
+/// Ambient light: the picture boiled down to this grid of colours, for a soft glow in them that
+/// fills the bars beside the picture and spills out round its box.
+const AMBIENT: (usize, usize) = (48, 27);
+/// Cells of fading border round the grid: how far past the box the glow reaches.
+const AMBIENT_EDGE: usize = 5;
+/// Seconds the glow takes to follow the picture most of the way: slow, so a cut doesn't flash.
+const AMBIENT_LAG: f64 = 0.6;
+/// How strong the glow is round the box, and in the bars beside the picture.
+pub(super) const AMBIENT_OUT: f32 = 0.75;
+const AMBIENT_IN: f32 = 0.55;
+
+/// The glow's colours, easing towards the newest frame's.
+#[derive(Default)]
+struct Ambient {
+    target: Vec<[f32; 3]>,
+    cells: Vec<[f32; 3]>,
+    at: f64,
+    texture: Option<egui::TextureHandle>,
+}
+
+impl Ambient {
+    /// Moves the colours on towards the target by the time since the last step, and uploads
+    /// them while they still change.
+    fn step(&mut self, ctx: &egui::Context, now: f64) {
+        if self.target.is_empty() {
+            return;
+        }
+        let first = self.cells.len() != self.target.len();
+        let k = if first {
+            1.0
+        } else {
+            1.0 - (-(now - self.at).max(0.0) / AMBIENT_LAG).exp() as f32
+        };
+        self.at = now;
+        if first {
+            self.cells = self.target.clone();
+        }
+        let mut moved = first;
+        for (cell, target) in self.cells.iter_mut().zip(&self.target) {
+            for (c, t) in cell.iter_mut().zip(target) {
+                let next = *c + (t - *c) * k;
+                moved |= (next - *c).abs() > 0.2;
+                *c = next;
+            }
+        }
+        if !moved && self.texture.is_some() {
+            return;
+        }
+        let image = ambient_image(&self.cells);
+        match &mut self.texture {
+            Some(texture) => texture.set(image, egui::TextureOptions::LINEAR),
+            none => *none = Some(ctx.load_texture("ambient", image, egui::TextureOptions::LINEAR)),
+        }
+    }
+}
+
+/// The average colour of each cell of the `AMBIENT` grid over a frame, from 16 points in each.
+fn ambient_cells(size: [usize; 2], rgba: &[u8]) -> Vec<[f32; 3]> {
+    let (gw, gh) = AMBIENT;
+    (0..gw * gh)
+        .map(|i| {
+            let (cx, cy) = (i % gw, i / gw);
+            let mut sum = [0.0_f32; 3];
+            for s in 0..16 {
+                let x = ((cx * 4 + s % 4) * 2 + 1) * size[0] / (gw * 8);
+                let y = ((cy * 4 + s / 4) * 2 + 1) * size[1] / (gh * 8);
+                let p = (y * size[0] + x) * 4;
+                for (c, sum) in sum.iter_mut().enumerate() {
+                    *sum += f32::from(rgba.get(p + c).copied().unwrap_or(0));
+                }
+            }
+            sum.map(|s| s / 16.0)
+        })
+        .collect()
+}
+
+/// The glow as a small picture: the grid with its edge colours carried out into a border that
+/// fades to nothing, blurred. Drawn stretched over the box grown by the border.
+fn ambient_image(cells: &[[f32; 3]]) -> egui::ColorImage {
+    let ((gw, gh), e) = (AMBIENT, AMBIENT_EDGE);
+    let (w, h) = (gw + 2 * e, gh + 2 * e);
+    let mut px: Vec<[f32; 4]> = (0..w * h)
+        .map(|i| {
+            let (x, y) = (i % w, i / w);
+            let (cx, cy) = (x.clamp(e, e + gw - 1), y.clamp(e, e + gh - 1));
+            let out = (x.abs_diff(cx) as f32).hypot(y.abs_diff(cy) as f32);
+            let fade = (1.0 - out / (e as f32 - 0.5)).max(0.0);
+            let a = fade * fade;
+            let [r, g, b] = cells[(cy - e) * gw + cx - e];
+            [r * a, g * a, b * a, 255.0 * a]
+        })
+        .collect();
+    // two passes of a five-wide box blur each way
+    for _ in 0..2 {
+        for (step, len, lines, along) in [(1, w, h, w), (w, h, w, 1)] {
+            for line in 0..lines {
+                let start = line * along;
+                let row: Vec<[f32; 4]> = (0..len).map(|k| px[start + k * step]).collect();
+                for k in 0..len {
+                    let (lo, hi) = (k.saturating_sub(2), (k + 2).min(len - 1));
+                    let mut sum = [0.0; 4];
+                    for p in &row[lo..=hi] {
+                        for c in 0..4 {
+                            sum[c] += p[c];
+                        }
+                    }
+                    px[start + k * step] = sum.map(|s| s / (hi - lo + 1) as f32);
+                }
+            }
+        }
+    }
+    let pixels = px
+        .iter()
+        .enumerate()
+        .map(|(i, p)| {
+            let (x, y) = (i % w, i / w);
+            // the outermost ring stays clear: the texture's edge is stretched past it
+            if x == 0 || y == 0 || x == w - 1 || y == h - 1 {
+                return Color32::TRANSPARENT;
+            }
+            let [r, g, b, a] = p.map(|c| c.round().clamp(0.0, 255.0) as u8);
+            Color32::from_rgba_premultiplied(r.min(a), g.min(a), b.min(a), a)
+        })
+        .collect();
+    egui::ColorImage::new([w, h], pixels)
+}
+
+/// Where the glow for a box at `rect` is drawn: the box grown by the fading border.
+pub(super) fn ambient_area(rect: Rect) -> Rect {
+    let (gw, gh) = AMBIENT;
+    let e = AMBIENT_EDGE as f32;
+    rect.expand2(vec2(
+        rect.width() * e / gw as f32,
+        rect.height() * e / gh as f32,
+    ))
+}
 
 #[derive(Default)]
 pub struct VideoView {
@@ -29,6 +170,7 @@ pub struct VideoView {
     /// The window itself was made full screen by it.
     os_full: bool,
     moved_at: f64,
+    ambient: Ambient,
 }
 
 impl VideoView {
@@ -37,6 +179,8 @@ impl VideoView {
         self.stream = None;
         self.texture = None;
         self.mismatch_since = None;
+        self.ambient.target.clear();
+        self.ambient.cells.clear();
     }
 }
 
@@ -127,6 +271,9 @@ impl Skratch {
             view.stream = None;
         }
         if let Some(frame) = view.stream.as_mut().and_then(|s| s.frame_at(clock)) {
+            if self.state.video.ambient {
+                view.ambient.target = ambient_cells(frame.size, &frame.rgba);
+            }
             let image = egui::ColorImage::from_rgba_unmultiplied(frame.size, &frame.rgba);
             match &mut view.texture {
                 Some(texture) => texture.set(image, egui::TextureOptions::LINEAR),
@@ -134,6 +281,9 @@ impl Skratch {
                     *none = Some(ctx.load_texture("video", image, egui::TextureOptions::LINEAR))
                 }
             }
+        }
+        if self.state.video.ambient {
+            view.ambient.step(ctx, wall);
         }
         if let Some(stream) = &view.stream {
             let wait = if self.playing || view.texture.is_none() {
@@ -145,10 +295,43 @@ impl Skratch {
         }
     }
 
-    /// The frame, as large as fits `rect`, on black.
-    fn video_paint(&self, ui: &egui::Ui, rect: Rect, rounding: f32) {
+    /// The ambient glow's texture, once there is one and it is wanted.
+    fn ambient_texture(&self) -> Option<egui::TextureId> {
+        let ambient = &self.video.ambient;
+        (self.state.video.ambient && !ambient.cells.is_empty())
+            .then(|| ambient.texture.as_ref().map(|t| t.id()))
+            .flatten()
+    }
+
+    /// The ambient glow of a box at `rect`, as seen through `card` (glass over it, or the box
+    /// itself for the bars beside the picture).
+    pub(super) fn ambient_shape(
+        &self,
+        rect: Rect,
+        card: Rect,
+        radius: impl Into<egui::CornerRadius>,
+        strength: f32,
+    ) -> Option<egui::Shape> {
+        let texture = self.ambient_texture()?;
+        let area = ambient_area(rect);
+        let at = |p: egui::Pos2| ((p - area.min) / area.size()).to_pos2();
+        Some(
+            egui::epaint::RectShape::filled(card, radius, Color32::WHITE.gamma_multiply(strength))
+                .with_texture(texture, Rect::from_min_max(at(card.min), at(card.max)))
+                .into(),
+        )
+    }
+
+    /// The frame, as large as fits `rect`, on black, or on the ambient glow when `ambient`.
+    fn video_paint(&self, ui: &egui::Ui, rect: Rect, rounding: f32, ambient: bool) {
         let painter = ui.painter().with_clip_rect(rect);
         painter.rect_filled(rect, rounding, Color32::BLACK);
+        if let Some(glow) = self
+            .ambient_shape(rect, rect, rounding, AMBIENT_IN)
+            .filter(|_| ambient)
+        {
+            painter.add(glow);
+        }
         if let Some(texture) = &self.video.texture {
             let size = texture.size_vec2();
             let fitted = Rect::from_center_size(
@@ -187,7 +370,26 @@ impl Skratch {
         };
         ui.multiply_opacity(self.reveal.uniform());
         self.video_pump(&ctx, track, &info, rect);
-        self.video_paint(ui, rect, 10.0);
+        // the glow round the box goes under the page, and under the panels' glass
+        let under_glass = style::theme().turntable.halo_under_panels;
+        let slot = if under_glass {
+            self.halo_slot
+        } else {
+            self.page_slot
+        };
+        if let (Some(slot), Some(glow)) = (
+            slot,
+            self.ambient_shape(rect, ambient_area(rect), 0, AMBIENT_OUT),
+        ) {
+            let mut painter = ui.painter().clone();
+            if under_glass {
+                // `with_clip_rect` would only narrow the page's clip
+                painter.set_clip_rect(ctx.content_rect());
+                self.ambient_now = Some(rect);
+            }
+            painter.set(slot, glow);
+        }
+        self.video_paint(ui, rect, 10.0, true);
         let hover = ui.rect_contains_pointer(rect);
         let area_response = ui
             .interact(rect, ui.id().with("video-area"), Sense::click())
@@ -234,6 +436,8 @@ impl Skratch {
                         &mut self.state.video.auto_open,
                         "Open videos here when they start",
                     );
+                    style::checkbox(ui, &mut self.state.video.ambient, "Ambient light")
+                        .on_hover_text(AMBIENT_HINT);
                 },
             );
         }
@@ -280,7 +484,7 @@ impl Skratch {
         let known = track.as_ref().and_then(|t| self.videos.info(&t.path));
         if known.is_none() && track.is_some() && !leave {
             // the next track's picture is still being looked for: keep the screen as it is
-            self.video_paint(ui, rect, 0.0);
+            self.video_paint(ui, rect, 0.0, false);
             ctx.request_repaint_after(Duration::from_millis(100));
             return;
         }
@@ -289,7 +493,7 @@ impl Skratch {
             return;
         };
         self.video_pump(&ctx, &track, &info, rect);
-        self.video_paint(ui, rect, 0.0);
+        self.video_paint(ui, rect, 0.0, false);
         let area = ui.interact(rect, ui.id().with("video-full"), Sense::click());
         if area.double_clicked() {
             self.perform(Action::Pause);

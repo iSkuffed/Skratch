@@ -829,7 +829,13 @@ impl Library {
             )?;
             artwork.source = "embedded".to_owned();
         }
+        let embedded = artwork.source == "embedded";
         let (path, source, size, modified) = store_artwork(&self.artwork_dir, id, artwork)?;
+        // the library keeps a small copy; the big view on Now playing reads this one
+        if !embedded {
+            fs::write(Path::new(&path).with_extension("full"), image)
+                .context("keep the full-size cover")?;
+        }
         self.connection.execute(
             "UPDATE tracks SET artwork = ?1, artwork_source = ?2,
                  artwork_size = ?3, artwork_modified_ns = ?4 WHERE id = ?5",
@@ -1212,6 +1218,19 @@ fn remove_if_stale(path: &Path) {
     }
 }
 
+/// The full-size picture behind the small copy at `thumbnail`, for the big cover on Now
+/// playing. Same order as a scan: a cover picked online, the song's own, then the folder's.
+pub fn full_cover(thumbnail: &Path, track: &Path) -> Option<Vec<u8>> {
+    fs::read(thumbnail.with_extension("full"))
+        .ok()
+        .or_else(|| parse_audio(track).ok()?.embedded_art)
+        .or_else(|| {
+            cover_candidates(track.parent()?)
+                .iter()
+                .find_map(|path| fs::read(path).ok())
+        })
+}
+
 fn cover_candidates(directory: &Path) -> [PathBuf; 3] {
     [
         directory.join("cover.jpg"),
@@ -1256,6 +1275,8 @@ fn store_artwork(
     temporary.write_all(&artwork.png)?;
     temporary.as_file().sync_all()?;
     fs::rename(temporary.path(), &path).context("install artwork thumbnail")?;
+    // a cover picked online earlier is no longer the one in use
+    let _ = fs::remove_file(path.with_extension("full"));
     let path = path_text(&path, "artwork thumbnail path")?.to_owned();
     Ok((path, artwork.source, artwork.size, artwork.modified_ns))
 }

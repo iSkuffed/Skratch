@@ -1,6 +1,6 @@
 //! Listening: what has been played and rated, the sleep timer, fades and gapless playback, the
 //! background lyrics jobs, the playback settings and the "Tidy up" page.
-use super::{Action, Skratch, View, settings, shown, tidyrow, time};
+use super::{Action, Skratch, View, shown, tidyrow, time};
 use crate::{
     service::Command,
     state::Show,
@@ -31,8 +31,6 @@ const PRELOAD_AHEAD: f64 = 20.0;
 
 /// Seconds a song fades for in the "Fade between songs" menu.
 const FADES: [u8; 5] = [0, 2, 4, 6, 10];
-/// What "Fade between songs" does, on hover in the sidebar and written out on the Settings page.
-pub(super) const FADE_HINT: &str = "Each song fades out at its end and the next fades in. It dips and returns rather than overlapping two songs.";
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum Sleep {
@@ -415,24 +413,7 @@ impl Skratch {
         });
     }
 
-    /// Sidebar settings for how songs run into each other and how loud they are.
-    pub(super) fn playback_settings(&mut self, ui: &mut egui::Ui) {
-        self.check(ui, &settings::GAPLESS);
-        ui.horizontal(|ui| {
-            ui.label("Fade between songs");
-            self.fade_picker(ui);
-        })
-        .response
-        .on_hover_text(FADE_HINT);
-        ui.horizontal(|ui| {
-            ui.label("Even out loudness");
-            self.loudness_picker(ui);
-        })
-        .response
-        .on_hover_text(self.state.loudness.hint());
-    }
-
-    /// How long songs fade into each other; shared by the sidebar and the Settings page.
+    /// How long songs fade into each other; a setting in `settings`.
     pub(super) fn fade_picker(&mut self, ui: &mut egui::Ui) {
         egui::ComboBox::from_id_salt("fade-secs")
             .width(56.0)

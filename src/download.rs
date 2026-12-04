@@ -1136,23 +1136,24 @@ exit 1
         }
     }
 
-    fn stage_dir(destination: &Path) -> PathBuf {
+    /// The download's staging folder, once the worker has made it.
+    fn stage_dir(destination: &Path) -> Option<PathBuf> {
         fs::read_dir(destination)
-            .unwrap()
-            .map(|entry| entry.unwrap().path())
+            .ok()?
+            .filter_map(|entry| entry.ok().map(|e| e.path()))
             .find(|path| {
                 path.file_name()
                     .and_then(OsStr::to_str)
                     .is_some_and(|name| name.starts_with(".skratch-download-"))
             })
-            .unwrap()
     }
 
     fn wait_for_pid_file(destination: &Path) -> u32 {
         let deadline = Instant::now() + Duration::from_secs(3);
         loop {
-            let pid_file = stage_dir(destination).join("child.pid");
-            if let Ok(pid) = fs::read_to_string(pid_file)
+            // the worker makes the folder a moment after it starts
+            if let Some(stage) = stage_dir(destination)
+                && let Ok(pid) = fs::read_to_string(stage.join("child.pid"))
                 && let Ok(pid) = pid.trim().parse()
             {
                 return pid;
