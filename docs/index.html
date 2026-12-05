@@ -1,0 +1,146 @@
+<!doctype html>
+<html lang="en" data-theme="classic">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Skratch: a vinyl-themed music player for Linux and Windows</title>
+<meta name="description" content="A small, native music player and library for Linux and Windows. Your files stay where they are; synced lyrics, a visualizer, downloads and themes.">
+<meta property="og:title" content="Skratch">
+<meta property="og:description" content="A small, native, vinyl-themed music player for Linux and Windows.">
+<meta property="og:image" content="https://iskuffed.github.io/Skratch/screenshots/now-playing.png">
+<link rel="icon" href="img/icon.png">
+<link rel="stylesheet" href="site.css">
+</head>
+<body>
+
+<header class="top">
+  <a class="brand" href="./"><img src="img/logo.png" alt="" width="28" height="25">Skratch</a>
+  <nav>
+    <a href="#download">Download</a>
+    <a href="https://github.com/iSkuffed/Skratch">Source on GitHub</a>
+  </nav>
+</header>
+
+<main>
+<section class="hero">
+  <div class="pitch">
+    <h1>Your music library, on a record player.</h1>
+    <p class="lede">Skratch is a small, native music player for Linux and Windows. It plays the files you already have, shows synced lyrics, saves songs from links, and spins a record that pulses with the bass.</p>
+    <div class="actions">
+      <a class="button primary" id="primary" href="https://github.com/iSkuffed/Skratch/releases/latest">Download Skratch</a>
+      <a class="button" href="#download">All downloads</a>
+    </div>
+    <p class="fine" id="primary-note">Free and open source, under the GPL.</p>
+  </div>
+  <div class="deck" aria-hidden="true">
+    <div class="record"><div class="label"><img src="img/logo.png" alt=""></div></div>
+    <div class="arm"></div>
+  </div>
+</section>
+
+<section class="look" aria-labelledby="look-title">
+  <div class="look-head">
+    <h2 id="look-title">Two looks, one switch</h2>
+    <div class="switch" role="radiogroup" aria-label="Theme">
+      <button role="radio" aria-checked="true" data-pick="classic">Classic</button>
+      <button role="radio" aria-checked="false" data-pick="glass">Liquid Glass</button>
+    </div>
+  </div>
+  <figure class="window">
+    <img id="shot" src="screenshots/classic.gif" width="800" height="506" alt="Skratch in the Classic theme: albums, the library beside the turntable, and synced lyrics">
+  </figure>
+  <p class="caption" id="caption">Classic: dark and warm, tinted by the cover that's playing.</p>
+</section>
+
+<section class="features" aria-labelledby="features-title">
+  <h2 id="features-title">What it does</h2>
+  <dl>
+    <div><dt>Your library, left alone</dt><dd>Albums, artists and tracks from your own folders. Skratch watches them for changes and never moves or copies a file.</dd></div>
+    <div><dt>Lyrics that follow along</dt><dd>Synced or plain, from an .lrc file, the song's tags, or online if you switch that on. Synced lines light up word by word.</dd></div>
+    <div><dt>Now playing</dt><dd>A spinning record, a visualizer, lyrics, the queue and your library on one page. Music videos play their picture with a soft glow in their colours.</dd></div>
+    <div><dt>Save songs from links</dt><dd>Paste a YouTube or SoundCloud link, or a whole playlist, and get an MP3 or MP4 with its cover and tags.</dd></div>
+    <div><dt>Tidy up</dt><dd>Finds duplicates and half-filled tags, and suggests fixes from MusicBrainz that you apply or skip.</dd></div>
+    <div><dt>Playback done properly</dt><dd>Gapless, fades between songs, loudness levelling, an EQ, a sleep timer and media keys.</dd></div>
+  </dl>
+  <p class="fine">Nothing talks to the internet until you ask it to. <a href="https://github.com/iSkuffed/Skratch/tree/main/docs/screenshots">More screenshots</a></p>
+</section>
+
+<section class="download" id="download" aria-labelledby="download-title">
+  <h2 id="download-title">Download <span id="version"></span></h2>
+  <ul class="files">
+    <li data-os="windows">
+      <div><strong>Windows installer</strong><span>Installs for your user, with no admin prompt. It also fetches mpv, which plays the music, and the download tools.</span></div>
+      <a class="button" data-asset="windows-x86_64-setup.exe" href="https://github.com/iSkuffed/Skratch/releases/latest">Download .exe</a>
+    </li>
+    <li data-os="linux">
+      <div><strong>Linux AppImage</strong><span>One file for any x86_64 distro. Make it executable and run it; the welcome page installs mpv for you.</span></div>
+      <a class="button" data-asset="x86_64.AppImage" href="https://github.com/iSkuffed/Skratch/releases/latest">Download AppImage</a>
+    </li>
+    <li data-os="windows">
+      <div><strong>Windows, portable</strong><span>A zip to run without installing.</span></div>
+      <a class="button" data-asset="windows-x86_64.zip" href="https://github.com/iSkuffed/Skratch/releases/latest">Download .zip</a>
+    </li>
+  </ul>
+  <p class="fine">Windows may warn that the app isn't signed: choose More info, then Run anyway. Skratch updates itself after that, and checks each update's signature first. No Mac build yet.</p>
+  <h3>Build it yourself</h3>
+<pre><code>git clone https://github.com/iSkuffed/Skratch
+cd Skratch
+cargo build --release
+./target/release/skratch</code></pre>
+</section>
+</main>
+
+<footer>
+  <p>Skratch is free software under the GNU GPL v3. Artwork and lyrics belong to their artists.</p>
+  <p><a href="https://github.com/iSkuffed/Skratch/issues">Report a problem</a></p>
+</footer>
+
+<script>
+// theme switch: swaps the screenshot and recolours the page
+const looks = {
+  classic: ["screenshots/classic.gif", "Skratch in the Classic theme: albums, the library beside the turntable, and synced lyrics",
+            "Classic: dark and warm, tinted by the cover that's playing."],
+  glass: ["screenshots/liquid.gif", "Skratch in the Liquid Glass theme: albums, the library on a frosted pane, and synced lyrics",
+          "Liquid Glass: frosted panels with the cover's colours glowing through them."],
+};
+for (const b of document.querySelectorAll("[data-pick]")) {
+  b.addEventListener("click", () => {
+    const pick = b.dataset.pick, [src, alt, text] = looks[pick];
+    document.documentElement.dataset.theme = pick;
+    for (const o of document.querySelectorAll("[data-pick]")) o.setAttribute("aria-checked", o === b);
+    const shot = document.getElementById("shot");
+    shot.src = src; shot.alt = alt;
+    document.getElementById("caption").textContent = text;
+  });
+}
+new Image().src = looks.glass[0];
+
+// the download links come from the newest release, so they never go stale
+const windows = /Windows/.test(navigator.userAgent);
+const mac = /Macintosh/.test(navigator.userAgent);
+fetch("https://api.github.com/repos/iSkuffed/Skratch/releases/latest")
+  .then(r => r.ok ? r.json() : Promise.reject(r.status))
+  .then(release => {
+    document.getElementById("version").textContent = release.tag_name;
+    for (const a of document.querySelectorAll("[data-asset]")) {
+      const asset = release.assets.find(x => x.name.endsWith(a.dataset.asset));
+      if (!asset) continue;
+      a.href = asset.browser_download_url;
+      a.textContent += ` (${Math.round(asset.size / 1e6)} MB)`;
+    }
+    const pick = document.querySelector(`[data-os="${windows ? "windows" : "linux"}"] [data-asset]`);
+    const primary = document.getElementById("primary");
+    if (mac) {
+      primary.textContent = "See downloads";
+      primary.href = "#download";
+      document.getElementById("primary-note").textContent = "There's no Mac build yet. Linux and Windows are below.";
+    } else {
+      primary.href = pick.href;
+      primary.textContent = `Download for ${windows ? "Windows" : "Linux"}`;
+      document.getElementById("primary-note").textContent = `${release.tag_name}, free and open source under the GPL.`;
+    }
+  })
+  .catch(() => {});
+</script>
+</body>
+</html>

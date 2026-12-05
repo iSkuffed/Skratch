@@ -1,0 +1,162 @@
+@font-face { font-family: "DM Sans"; src: url(fonts/DMSans.ttf) format("truetype"); font-weight: 100 1000; font-display: swap; }
+@font-face { font-family: "DM Serif Display"; src: url(fonts/DMSerifDisplay-Regular.ttf) format("truetype"); font-display: swap; }
+
+/* the app's own Classic colours; Liquid Glass swaps the accent and glow like the app does */
+:root {
+  --ground: #0e0c0b;
+  --panel: #191513;
+  --raised: #2a2420;
+  --edge: #3c332e;
+  --text: #f1e7d6;
+  --dim: #a3978a;
+  --accent: #f0964e;
+  --glow: rgba(240, 150, 78, 0.22);
+  --ink: #1b120b;
+  color-scheme: dark;
+}
+:root[data-theme="glass"] {
+  --ground: #0d0a14;
+  --panel: #171222;
+  --raised: #262036;
+  --edge: #3a3150;
+  --accent: #b78cff;
+  --glow: rgba(150, 90, 255, 0.28);
+  --ink: #160d26;
+}
+
+* { box-sizing: border-box; }
+html { scroll-behavior: smooth; }
+body {
+  margin: 0;
+  background: var(--ground);
+  color: var(--text);
+  font: 400 1.0625rem/1.6 "DM Sans", system-ui, sans-serif;
+  transition: background-color .6s ease;
+}
+img { max-width: 100%; height: auto; display: block; }
+a { color: var(--accent); text-underline-offset: 3px; }
+a:focus-visible, button:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; border-radius: 6px; }
+
+h1, h2, h3 { font-family: "DM Serif Display", Georgia, serif; font-weight: 400; line-height: 1.08; margin: 0; }
+h1 { font-size: clamp(2.6rem, 5.4vw, 4.4rem); letter-spacing: -0.01em; max-width: 13ch; }
+h2 { font-size: clamp(1.9rem, 3.2vw, 2.6rem); }
+h3 { font-size: 1.45rem; margin-top: 3rem; }
+
+.top, main > section, footer { width: min(1120px, 100% - 3rem); margin-inline: auto; }
+
+.top { display: flex; align-items: center; justify-content: space-between; padding: 1.4rem 0; }
+.brand { display: flex; align-items: center; gap: .6rem; color: var(--text); text-decoration: none; font-family: "DM Serif Display", serif; font-size: 1.5rem; }
+.brand img { filter: invert(68%) sepia(55%) saturate(900%) hue-rotate(338deg) brightness(101%); }
+:root[data-theme="glass"] .brand img { filter: none; }
+.top nav { display: flex; gap: 1.6rem; }
+.top nav a { color: var(--dim); text-decoration: none; }
+.top nav a:hover { color: var(--text); }
+
+/* hero: words on the left, the record on the right */
+.hero {
+  display: grid; grid-template-columns: 1.05fr 1fr; align-items: center; gap: 3rem;
+  padding: 4rem 0 6rem;
+}
+.lede { color: var(--dim); font-size: 1.2rem; max-width: 34em; margin: 1.6rem 0 2.2rem; }
+.actions { display: flex; flex-wrap: wrap; gap: .8rem; }
+.fine { color: var(--dim); font-size: .92rem; margin-top: 1rem; }
+
+.button {
+  display: inline-block; padding: .8rem 1.3rem; border-radius: 999px;
+  background: var(--raised); color: var(--text); text-decoration: none; font-weight: 600;
+  border: 1px solid var(--edge); white-space: nowrap;
+}
+.button:hover { border-color: var(--accent); }
+.button.primary { background: var(--accent); color: var(--ink); border-color: var(--accent); }
+.button.primary:hover { filter: brightness(1.08); }
+
+.deck { position: relative; aspect-ratio: 1; max-width: 520px; width: 100%; justify-self: end; }
+.deck::before {
+  content: ""; position: absolute; inset: -12%; border-radius: 50%;
+  background: radial-gradient(closest-side, var(--glow), transparent);
+  transition: background .6s ease;
+}
+.record {
+  position: absolute; inset: 4% 12% 12% 4%; border-radius: 50%;
+  background:
+    radial-gradient(circle, transparent 31%, rgba(255,255,255,.05) 31.4%, transparent 32%),
+    repeating-radial-gradient(circle, #141211 0 3px, #181615 3px 6px),
+    #141211;
+  box-shadow: 0 30px 70px rgba(0,0,0,.55), inset 0 0 0 1px rgba(255,255,255,.04);
+  animation: spin 1.8s linear infinite;
+}
+/* the light catching the grooves stays put while the record turns */
+.deck::after {
+  content: ""; position: absolute; inset: 4% 12% 12% 4%; border-radius: 50%; pointer-events: none;
+  background: conic-gradient(from 20deg, transparent 0 8%, rgba(255,255,255,.07) 12%, transparent 17% 52%, rgba(255,255,255,.05) 57%, transparent 62%);
+}
+.label {
+  position: absolute; inset: 34%; border-radius: 50%; background: var(--accent);
+  display: grid; place-items: center; transition: background .6s ease;
+}
+.label::after { content: ""; position: absolute; width: 6%; aspect-ratio: 1; border-radius: 50%; background: var(--ground); }
+.label img { width: 46%; filter: brightness(0) opacity(.75); }
+.arm {
+  position: absolute; right: 2%; top: 2%; width: 4%; height: 62%;
+  transform-origin: 50% 4%; transform: rotate(17deg);
+}
+.arm::before { /* pivot */
+  content: ""; position: absolute; top: 0; left: 50%; translate: -50% -30%;
+  width: 340%; aspect-ratio: 1; border-radius: 50%; background: #3a332e; box-shadow: inset 0 0 0 5px #4a423c;
+}
+.arm::after { /* tube and head */
+  content: ""; position: absolute; inset: 4% 30% 0; border-radius: 4px;
+  background: linear-gradient(#b9aa98, #8d8073); border-bottom: 18px solid #d8cbb9;
+}
+@keyframes spin { to { rotate: 360deg; } }
+
+/* theme switch and the screenshot */
+.look { padding-bottom: 6rem; }
+.look-head { display: flex; flex-wrap: wrap; align-items: end; justify-content: space-between; gap: 1rem 2rem; margin-bottom: 1.8rem; }
+.switch { display: inline-flex; padding: 4px; border-radius: 999px; background: var(--panel); border: 1px solid var(--edge); }
+.switch button {
+  font: inherit; font-weight: 600; color: var(--dim); background: none; border: 0; cursor: pointer;
+  padding: .55rem 1.2rem; border-radius: 999px;
+}
+.switch button[aria-checked="true"] { background: var(--accent); color: var(--ink); }
+.window {
+  margin: 0; border-radius: 14px; overflow: hidden; border: 1px solid var(--edge);
+  box-shadow: 0 40px 120px var(--glow), 0 20px 50px rgba(0,0,0,.5);
+  transition: box-shadow .6s ease;
+}
+.window img { width: 100%; }
+.caption { color: var(--dim); margin-top: 1rem; }
+
+/* features as a plain two-column list */
+.features { padding-bottom: 6rem; }
+.features dl { display: grid; grid-template-columns: repeat(2, 1fr); gap: 2.2rem 4rem; margin: 2.4rem 0 1.4rem; }
+.features dt { font-family: "DM Serif Display", serif; font-size: 1.4rem; margin-bottom: .35rem; }
+.features dd { margin: 0; color: var(--dim); max-width: 36em; }
+
+/* downloads */
+.download { padding-bottom: 5rem; }
+#version { color: var(--dim); font-size: .55em; vertical-align: middle; margin-left: .4rem; }
+.files { list-style: none; padding: 0; margin: 2rem 0 1rem; border-top: 1px solid var(--edge); }
+.files li { display: flex; align-items: center; justify-content: space-between; gap: 2rem; padding: 1.3rem 0; border-bottom: 1px solid var(--edge); }
+.files strong { display: block; font-size: 1.15rem; }
+.files span { color: var(--dim); max-width: 44em; display: block; }
+pre {
+  background: var(--panel); border: 1px solid var(--edge); border-radius: 10px;
+  padding: 1.1rem 1.3rem; overflow-x: auto; font-size: .95rem; line-height: 1.6; margin-top: 1rem;
+}
+
+footer { border-top: 1px solid var(--edge); padding: 2rem 0 3rem; color: var(--dim); font-size: .92rem; display: flex; justify-content: space-between; flex-wrap: wrap; gap: .5rem 2rem; }
+footer p { margin: 0; }
+
+@media (max-width: 820px) {
+  .hero { grid-template-columns: 1fr; padding-top: 2rem; }
+  .deck { order: -1; max-width: 320px; justify-self: center; }
+  .features dl { grid-template-columns: 1fr; }
+  .files li { flex-direction: column; align-items: flex-start; gap: .8rem; }
+  .top nav a:first-child { display: none; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .record { animation: none; }
+  html { scroll-behavior: auto; }
+  body, .label, .window, .deck::before { transition: none; }
+}

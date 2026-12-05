@@ -2,6 +2,8 @@
 
 A small, native, vinyl-themed music player and library for Linux and Windows. Your files stay where they are, the app is one Rust binary (no webview), and playback goes through `mpv`.
 
+**[iskuffed.github.io/Skratch](https://iskuffed.github.io/Skratch/)**: downloads and a tour.
+
 ![Liquid Glass theme: albums, the Library list on Now playing and synced lyrics](docs/screenshots/liquid.gif)
 
 ![Classic theme: albums, the turntable with the Library list and synced lyrics](docs/screenshots/classic.gif)
