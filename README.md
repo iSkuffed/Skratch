@@ -2,9 +2,9 @@
 
 A small, native, vinyl-themed music player and library for Linux and Windows. Your files stay where they are, the app is one Rust binary (no webview), and playback goes through `mpv`.
 
-![A tour: tracks, albums, Tidy up and the lyrics page](docs/screenshots/tour.gif)
+![Liquid Glass theme: albums, the Library list on Now playing and synced lyrics](docs/screenshots/liquid.gif)
 
-![Lyrics filling in as the song plays](docs/screenshots/lyrics-sync.gif)
+![Classic theme: albums, the turntable with the Library list and synced lyrics](docs/screenshots/classic.gif)
 
 ## Features
 
