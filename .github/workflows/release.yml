@@ -79,13 +79,22 @@ jobs:
           cp LICENSE Skratch/
           zip="Skratch-${version}-windows-x86_64.zip"
           7z a -tzip "$zip" Skratch
-          sha256sum "$zip" > SHA256SUMS-windows
+
+      # the zip stays: the self-updater takes its Skratch.exe; the installer is for a first install
+      - name: Make the installer
+        run: |
+          version="$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)"
+          choco install innosetup -y --no-progress
+          iscc="$(ls /c/Program\ Files*/Inno\ Setup*/ISCC.exe | head -1)"
+          "$iscc" "//DVersion=${version}" "//DSource=..\Skratch" installer/skratch.iss
+          sha256sum Skratch-*-windows-x86_64.zip Skratch-*-windows-x86_64-setup.exe > SHA256SUMS-windows
 
       - uses: actions/upload-artifact@v4
         with:
           name: Skratch-Windows
           path: |
             Skratch-*-windows-x86_64.zip
+            Skratch-*-windows-x86_64-setup.exe
             SHA256SUMS-windows
 
   publish:
@@ -124,6 +133,7 @@ jobs:
           files: |
             Skratch-*.AppImage
             Skratch-*-windows-x86_64.zip
+            Skratch-*-windows-x86_64-setup.exe
             SHA256SUMS
             SHA256SUMS-windows
             SHA256SUMS.minisig

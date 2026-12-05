@@ -22,7 +22,7 @@ Everything that talks to the internet is off until you ask for it or tick it. [M
 
 **Linux (x86_64):** download `Skratch-<version>-x86_64.AppImage` from [Releases](https://github.com/iSkuffed/Skratch/releases), run `chmod +x` on it and start it.
 
-**Windows (64-bit, early):** download `Skratch-<version>-windows-x86_64.zip`, unzip it and run `Skratch.exe`. It isn't code-signed, so SmartScreen may warn: More info, then Run anyway. This build has had less testing than the Linux one, so please open an issue if something is off.
+**Windows (64-bit, early):** download `Skratch-<version>-windows-x86_64-setup.exe` and run it. It installs for your user only, so no admin prompt, and adds Skratch to the Start menu; uninstall it from Settings > Apps, which keeps your library. To run without installing, take `Skratch-<version>-windows-x86_64.zip` instead, unzip it and run `Skratch.exe`. Neither is code-signed, so SmartScreen may warn: More info, then Run anyway. This build has had less testing than the Linux one, so please open an issue if something is off.
 
 **From source:** needs a Rust toolchain, a C compiler, `pkg-config` and D-Bus headers on Linux (Fedora: `gcc pkgconf-pkg-config dbus-devel`, Debian/Ubuntu: `build-essential pkg-config libdbus-1-dev`).
 
@@ -49,7 +49,7 @@ cargo clippy --all-targets -- -D warnings
 cargo test
 ```
 
-Tests use mpv's null audio output and generated media, never your music folders. Pushing a `v*` tag runs `.github/workflows/release.yml`, which builds the AppImage and the Windows zip and attaches them to a release.
+Tests use mpv's null audio output and generated media, never your music folders. Pushing a `v*` tag runs `.github/workflows/release.yml`, which builds the AppImage, the Windows zip and the Windows installer (`installer/skratch.iss`, Inno Setup) and attaches them to a release.
 
 One layout rule: scroll areas use `style::scroll()`, never `egui::ScrollArea::vertical()`, so a scrollbar doesn't drift with the longest row. `clippy.toml` enforces it.
 
