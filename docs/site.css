@@ -159,6 +159,7 @@ h3 { font-size: 1.45rem; margin-top: 3rem; }
 #version { color: var(--dim); font-size: .55em; vertical-align: middle; margin-left: .4rem; }
 .files { list-style: none; padding: 0; margin: 2rem 0 1rem; border-top: 1px solid var(--edge); }
 .files li { display: flex; align-items: center; justify-content: space-between; gap: 2rem; padding: 1.3rem 0; border-bottom: 1px solid var(--edge); }
+.files li[hidden] { display: none; }
 .files strong { display: block; font-size: 1.15rem; }
 .files span { color: var(--dim); max-width: 44em; display: block; }
 .files code { font-size: .9em; background: var(--raised); color: var(--text); padding: .1em .45em; border-radius: 5px; white-space: nowrap; }

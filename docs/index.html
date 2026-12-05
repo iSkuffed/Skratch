@@ -137,11 +137,11 @@ blur = 6.0</code></pre>
       <div><strong>Linux AppImage</strong><span>One file for any x86_64 distro. Make it executable and run it; the welcome page installs mpv for you.</span></div>
       <a class="button" data-asset="x86_64.AppImage" href="https://github.com/iSkuffed/Skratch/releases/latest">Download AppImage</a>
     </li>
-    <li data-os="linux">
+    <li data-os="linux" id="aur" hidden>
       <div><strong>Arch Linux (AUR)</strong><span>Builds from source and brings mpv along: <code>yay -S skratch</code></span></div>
       <a class="button" href="https://aur.archlinux.org/packages/skratch">See on the AUR</a>
     </li>
-    <li data-os="linux">
+    <li data-os="linux" id="flatpak" hidden>
       <div><strong>Flatpak bundle</strong><span>mpv comes inside it. Install with <code>flatpak install --user</code> and the file's name.</span></div>
       <a class="button" data-asset="x86_64.flatpak" href="https://github.com/iSkuffed/Skratch/releases/latest">Download .flatpak</a>
     </li>
@@ -187,6 +187,12 @@ for (const b of document.querySelectorAll("[data-pick]")) {
   });
 }
 
+// the AUR row shows once the package exists; the Flatpak row once a release carries the bundle
+fetch("https://aur.archlinux.org/rpc/v5/info?arg[]=skratch")
+  .then(r => r.json())
+  .then(r => { if (r.resultcount > 0) document.getElementById("aur").hidden = false; })
+  .catch(() => {});
+
 // the download links come from the newest release, so they never go stale
 const windows = /Windows/.test(navigator.userAgent);
 const mac = /Macintosh/.test(navigator.userAgent);
@@ -198,6 +204,7 @@ fetch("https://api.github.com/repos/iSkuffed/Skratch/releases/latest")
       const asset = release.assets.find(x => x.name.endsWith(a.dataset.asset));
       if (!asset) continue;
       a.href = asset.browser_download_url;
+      a.closest("li").hidden = false;
       a.textContent += ` (${Math.round(asset.size / 1e6)} MB)`;
     }
     const pick = document.querySelector(`[data-os="${windows ? "windows" : "linux"}"] [data-asset]`);
