@@ -1,10 +1,10 @@
 <!doctype html>
-<html lang="en" data-theme="classic">
+<html lang="en" data-theme="glass">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Skratch: a vinyl-themed music player for Linux and Windows</title>
-<meta name="description" content="A small, native music player and library for Linux and Windows. Your files stay where they are; synced lyrics, a visualizer, downloads and themes.">
+<meta name="description" content="A small, native music player for Linux and Windows that also saves songs from YouTube, SoundCloud and Spotify links. Synced lyrics, a visualizer, Liquid Glass and themes you can make yourself.">
 <meta property="og:title" content="Skratch">
 <meta property="og:description" content="A small, native, vinyl-themed music player for Linux and Windows.">
 <meta property="og:image" content="https://iskuffed.github.io/Skratch/media/liquid-glass.jpg">
@@ -16,8 +16,10 @@
 <header class="top">
   <a class="brand" href="./"><img src="img/logo.png" alt="" width="28" height="25">Skratch</a>
   <nav>
-    <a href="#download">Download</a>
-    <a href="https://github.com/iSkuffed/Skratch">Source on GitHub</a>
+    <a href="#links">Save from links</a>
+    <a href="#themes">Themes</a>
+    <a href="#download">Get Skratch</a>
+    <a href="https://github.com/iSkuffed/Skratch">GitHub</a>
   </nav>
 </header>
 
@@ -25,7 +27,10 @@
 <section class="hero">
   <div class="pitch">
     <h1>Your music library, on a record player.</h1>
-    <p class="lede">Skratch is a small, native music player for Linux and Windows. It plays the files you already have, shows synced lyrics, saves songs from links, and spins a record that pulses with the bass.</p>
+    <p class="lede">Skratch is a small, native music player for Linux and Windows. Paste a YouTube, SoundCloud or Spotify link and it saves the song, or the whole playlist, to your library with its cover and tags. Then it plays your music on a record that pulses with the bass, with synced lyrics beside it.</p>
+    <ul class="sources" aria-label="Links it can save from">
+      <li>YouTube</li><li>Spotify</li><li>SoundCloud</li><li>Bandcamp</li><li>and hundreds more</li>
+    </ul>
     <div class="actions">
       <a class="button primary" id="primary" href="https://github.com/iSkuffed/Skratch/releases/latest">Download Skratch</a>
       <a class="button" href="#download">All downloads</a>
@@ -40,28 +45,83 @@
 
 <section class="look" aria-labelledby="look-title">
   <div class="look-head">
-    <h2 id="look-title">Two looks, one switch</h2>
+    <h2 id="look-title">Liquid Glass, or Classic. Or your own.</h2>
     <div class="switch" role="radiogroup" aria-label="Theme">
-      <button role="radio" aria-checked="true" data-pick="classic">Classic</button>
-      <button role="radio" aria-checked="false" data-pick="glass">Liquid Glass</button>
+      <button role="radio" aria-checked="true" data-pick="glass">Liquid Glass</button>
+      <button role="radio" aria-checked="false" data-pick="classic">Classic</button>
     </div>
   </div>
   <figure class="window">
-    <video id="shot" src="media/classic.mp4" poster="media/classic.jpg" width="1360" height="860" autoplay muted loop playsinline
-      aria-label="Skratch in the Classic theme, skipping through three songs: the colours follow each cover, with lyrics, the visualizer and the library beside the turntable"></video>
+    <video id="shot" src="media/liquid-glass.mp4" poster="media/liquid-glass.jpg" width="1360" height="860" autoplay muted loop playsinline
+      aria-label="Skratch in the Liquid Glass theme, skipping through three songs: the cover's colours glow through frosted panels, with lyrics, the visualizer and the library"></video>
   </figure>
-  <p class="caption" id="caption">Classic: a turntable on warm black, tinted by the cover that's playing.</p>
+  <p class="caption" id="caption">Liquid Glass: frosted panels with the cover's colours glowing through them.</p>
+</section>
+
+<section class="split" id="links" aria-labelledby="links-title">
+  <div class="copy">
+    <p class="kicker">The part people come for</p>
+    <h2 id="links-title">Paste a link. Keep the song.</h2>
+    <p class="lead">Skratch is a friendly front end for <a href="https://github.com/yt-dlp/yt-dlp">yt-dlp</a>, <a href="https://ffmpeg.org">ffmpeg</a> and <a href="https://github.com/spotDL/spotify-downloader">spotDL</a>. Copy a link from the browser, paste it in, and the file lands in your library with its cover and tags.</p>
+    <ul class="points">
+      <li><strong>Spotify links work.</strong> Paste a song, album or playlist. Spotify's own audio is locked down, so Skratch finds each song on YouTube and saves it as MP3 with Spotify's title, artist, album and cover.</li>
+      <li><strong>Whole playlists.</strong> Every song is saved as it finishes and shows up in your library straight away. It skips what you already have and can turn the playlist into a Skratch playlist.</li>
+      <li><strong>Everything yt-dlp supports.</strong> YouTube, SoundCloud, Bandcamp and hundreds more sites, as MP3 or as an MP4 up to 1080p that plays with its picture.</li>
+      <li><strong>One click to set up.</strong> Skratch fetches the tools from their official releases, checks their checksums and keeps them in its own folder. Nothing is installed system-wide.</li>
+    </ul>
+    <p class="fine">Not for Apple Music or other DRM-protected services. Save only music you have the right to keep.</p>
+  </div>
+  <figure class="window">
+    <img src="media/downloads.jpg" width="1360" height="860" loading="lazy"
+      alt="The Downloads page in Liquid Glass: a link box, a note that Spotify links work too, a folder to save to, MP3 or video, and switches for whole playlists, skipping songs you already have and making a Skratch playlist">
+  </figure>
+</section>
+
+<section class="split flip" id="themes" aria-labelledby="themes-title">
+  <div class="copy">
+    <p class="kicker">Yours to change</p>
+    <h2 id="themes-title">Make your own theme</h2>
+    <p class="lead">Liquid Glass and Classic are just two theme files, and so is yours. In Settings, pick <em>Copy this theme to edit</em>, open the file in any text editor and change it. Skratch restyles the window every time you save, and if you slip up it keeps the last good look and shows the line.</p>
+    <ul class="points">
+      <li><strong>Colours and shape.</strong> The palette, corner radii, capsule buttons, tick boxes or switches.</li>
+      <li><strong>Layout.</strong> Floating or flat panels, the sidebar on either side, window buttons on the left or right, even the traffic-light dots.</li>
+      <li><strong>Glass and backdrop.</strong> Frosted panels, and a backdrop that is a colour, a gradient, the playing cover blurred, or a picture of your own.</li>
+      <li><strong>Details.</strong> Fonts, the turntable, lyrics and the visualizer. Every key is optional, and the Classic file explains each one.</li>
+    </ul>
+  </div>
+  <figure class="code">
+    <figcaption>midnight.toml, in Skratch's themes folder</figcaption>
+<pre><code><span class="c"># only what you change; the rest comes from Classic</span>
+name = "Midnight"
+base = "dark"
+
+[colors]
+accent = "#ff7ac6"
+follow_cover = true      <span class="c"># or follow the playing cover</span>
+
+[shape]
+widget_radius = 99       <span class="c"># capsule buttons</span>
+
+[layout]
+floating_panels = true
+window_buttons = "left"
+window_button_style = "traffic_lights"
+
+[backdrop]
+kind = "cover"           <span class="c"># the playing cover, blurred</span>
+blur = 6.0</code></pre>
+  </figure>
 </section>
 
 <section class="features" aria-labelledby="features-title">
-  <h2 id="features-title">What it does</h2>
+  <h2 id="features-title">And it is a proper player</h2>
   <dl>
     <div><dt>Your library, left alone</dt><dd>Albums, artists and tracks from your own folders. Skratch watches them for changes and never moves or copies a file.</dd></div>
     <div><dt>Lyrics that follow along</dt><dd>Synced or plain, from an .lrc file, the song's tags, or online if you switch that on. Synced lines light up word by word.</dd></div>
     <div><dt>Now playing</dt><dd>A spinning record, a visualizer, lyrics, the queue and your library on one page. Music videos play their picture with a soft glow in their colours.</dd></div>
-    <div><dt>Save songs from links</dt><dd>Paste a YouTube or SoundCloud link, or a whole playlist, and get an MP3 or MP4 with its cover and tags.</dd></div>
     <div><dt>Tidy up</dt><dd>Finds duplicates and half-filled tags, and suggests fixes from MusicBrainz that you apply or skip.</dd></div>
     <div><dt>Playback done properly</dt><dd>Gapless, fades between songs, loudness levelling, an EQ, a sleep timer and media keys.</dd></div>
+    <div><dt>Updates itself, safely</dt><dd>Checks GitHub on start (switch it off if you like), verifies the signature, and swaps itself in place.</dd></div>
   </dl>
   <p class="fine">Nothing talks to the internet until you ask it to. <a href="https://github.com/iSkuffed/Skratch/tree/main/docs/screenshots">More screenshots</a></p>
 </section>
@@ -76,6 +136,14 @@
     <li data-os="linux">
       <div><strong>Linux AppImage</strong><span>One file for any x86_64 distro. Make it executable and run it; the welcome page installs mpv for you.</span></div>
       <a class="button" data-asset="x86_64.AppImage" href="https://github.com/iSkuffed/Skratch/releases/latest">Download AppImage</a>
+    </li>
+    <li data-os="linux">
+      <div><strong>Arch Linux (AUR)</strong><span>Builds from source and brings mpv along: <code>yay -S skratch</code></span></div>
+      <a class="button" href="https://aur.archlinux.org/packages/skratch">See on the AUR</a>
+    </li>
+    <li data-os="linux">
+      <div><strong>Flatpak bundle</strong><span>mpv comes inside it. Install with <code>flatpak install --user</code> and the file's name.</span></div>
+      <a class="button" data-asset="x86_64.flatpak" href="https://github.com/iSkuffed/Skratch/releases/latest">Download .flatpak</a>
     </li>
     <li data-os="windows">
       <div><strong>Windows, portable</strong><span>A zip to run without installing.</span></div>
