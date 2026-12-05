@@ -2881,20 +2881,14 @@ impl Skratch {
                         ui.label("Format");
                         egui::ComboBox::from_id_salt("download-format")
                             .selected_text(match self.state.download_format {
-                                DownloadFormat::Best => "Original audio",
-                                DownloadFormat::Mp3 => "MP3",
+                                DownloadFormat::Mp3 => "Audio (MP3)",
                                 DownloadFormat::Video => "Video (MP4)",
                             })
                             .show_ui(ui, |ui| {
                                 ui.selectable_value(
                                     &mut self.state.download_format,
-                                    DownloadFormat::Best,
-                                    "Original audio",
-                                );
-                                ui.selectable_value(
-                                    &mut self.state.download_format,
                                     DownloadFormat::Mp3,
-                                    "MP3",
+                                    "Audio (MP3)",
                                 );
                                 ui.selectable_value(
                                     &mut self.state.download_format,
@@ -2962,7 +2956,7 @@ impl Skratch {
                     RichText::new(if self.state.download_format == DownloadFormat::Video {
                         "Video saves the picture and sound as one MP4, which plays on the Video tab of Now playing. Tags and the cover are included when the site has them."
                     } else {
-                        "Original audio keeps the source's codec. Tags and the cover are included when the site has them."
+                        "MP3 at the best quality the site offers, which plays everywhere. Tags and the cover are included when the site has them."
                     })
                         .size(12.5)
                         .color(style::cream_dim()),

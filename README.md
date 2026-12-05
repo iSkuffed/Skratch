@@ -11,10 +11,13 @@ A small, native, vinyl-themed music player and library for Linux and Windows. Yo
 - **Library:** album, artist and track views over your folders. It watches them for changes and never copies or moves your music.
 - **Tags and covers:** edit tags in the file safely (temp copy, atomic rename), fill tags from filenames in bulk, and find covers on iTunes, Deezer and MusicBrainz / Cover Art Archive. Covers stay in Skratch's own cache unless you tick "Also save into the audio file".
 - **Lyrics:** synced or plain, from a `.lrc` file, the file's tags, or (if you switch it on) LRCLIB, NetEase and Genius. Synced lines follow the song word by word.
-- **Now playing:** a spinning record that pulses with the bass, the visualizer, lyrics, queue and library in one page.
-- **Downloads:** paste a link and `yt-dlp` + `ffmpeg` save the audio. Any site yt-dlp supports; no DRM services, and a playlist link saves only its first item.
+- **Now playing:** a spinning record that pulses with the bass, the visualizer, lyrics, queue and library in one page, and a full-screen visualizer.
+- **Themes:** Classic and Liquid Glass (frosted panels with the cover's colours glowing through) built in, and your own as TOML files. Window buttons go left or right as you like.
+- **Videos:** music videos play their picture, with an ambient glow in the video's colours around it.
+- **Downloads:** paste a link and `yt-dlp` + `ffmpeg` save the audio. Any site yt-dlp supports, no DRM services. A YouTube playlist link saves the whole playlist, skips songs you already have, and can make a Skratch playlist from it.
 - **Tidy up:** finds duplicates and unfinished tags, suggests fixes from MusicBrainz that you apply or skip, and marks loose songs as "Singles".
-- **Playback:** queue, shuffle, repeat, gapless, fades between songs, loudness levelling, sleep timer, plays and ratings, media keys.
+- **Playback:** queue, playlists, shuffle, repeat, gapless, fades between songs, loudness levelling, EQ, sleep timer, plays and ratings, media keys.
+- **Updates:** Skratch checks GitHub for a new version on start (you can turn this off), checks its signature and swaps itself in place.
 
 Everything that talks to the internet is off until you ask for it or tick it. [More screenshots](docs/screenshots).
 
@@ -22,7 +25,7 @@ Everything that talks to the internet is off until you ask for it or tick it. [M
 
 **Linux (x86_64):** download `Skratch-<version>-x86_64.AppImage` from [Releases](https://github.com/iSkuffed/Skratch/releases), run `chmod +x` on it and start it.
 
-**Windows (64-bit, early):** download `Skratch-<version>-windows-x86_64-setup.exe` and run it. It installs for your user only, so no admin prompt, and adds Skratch to the Start menu; uninstall it from Settings > Apps, which keeps your library. To run without installing, take `Skratch-<version>-windows-x86_64.zip` instead, unzip it and run `Skratch.exe`. Neither is code-signed, so SmartScreen may warn: More info, then Run anyway. This build has had less testing than the Linux one, so please open an issue if something is off.
+**Windows (64-bit, early):** download `Skratch-<version>-windows-x86_64-setup.exe` and run it. It installs for your user only, so no admin prompt, adds Skratch to the Start menu and downloads mpv (and, if you leave it ticked, yt-dlp and ffmpeg) for you; uninstall it from Settings > Apps, which keeps your library. To run without installing, take `Skratch-<version>-windows-x86_64.zip` instead, unzip it and run `Skratch.exe`. Neither is code-signed, so SmartScreen may warn: More info, then Run anyway. This build has had less testing than the Linux one, so please open an issue if something is off.
 
 **From source:** needs a Rust toolchain, a C compiler, `pkg-config` and D-Bus headers on Linux (Fedora: `gcc pkgconf-pkg-config dbus-devel`, Debian/Ubuntu: `build-essential pkg-config libdbus-1-dev`).
 

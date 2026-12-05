@@ -186,15 +186,7 @@ pub fn run(
             wake();
         };
         for step in steps {
-            let result = {
-                let mut log = |line: String| send(Msg::Log(line));
-                match step {
-                    Step::Mpv => install_mpv(&data_dir, &mut log),
-                    Step::YtDlp => install_yt_dlp(&data_dir, &mut log),
-                    Step::Ffmpeg => install_ffmpeg(&data_dir, &mut log),
-                    Step::UpdateYtDlp => update_yt_dlp(&data_dir, &mut log),
-                }
-            };
+            let result = run_step(&data_dir, step, &mut |line| send(Msg::Log(line)));
             match result {
                 Ok(()) => send(Msg::Done(step)),
                 Err(error) => send(Msg::Failed(step, format!("{error:#}"))),
@@ -202,6 +194,45 @@ pub fn run(
         }
         send(Msg::Finished);
     });
+}
+
+fn run_step(data_dir: &Path, step: Step, log: &mut dyn FnMut(String)) -> Result<()> {
+    match step {
+        Step::Mpv => install_mpv(data_dir, log),
+        Step::YtDlp => install_yt_dlp(data_dir, log),
+        Step::Ffmpeg => install_ffmpeg(data_dir, log),
+        Step::UpdateYtDlp => update_yt_dlp(data_dir, log),
+    }
+}
+
+/// `Skratch --install-tools mpv downloads`, run by the Windows installer: fetches what is asked
+/// for and missing, with no window, writing what happened to `install-tools.log` in the data
+/// folder. A failure is only logged; the welcome page offers the same steps again.
+pub fn install_from_args(data_dir: &Path, words: &[String]) {
+    let have = detect(data_dir);
+    let mut steps = Vec::new();
+    for word in words {
+        match word.as_str() {
+            "mpv" if !have.mpv => steps.push(Step::Mpv),
+            "downloads" => {
+                if have.yt_dlp.is_none() {
+                    steps.push(Step::YtDlp);
+                }
+                if !have.ffmpeg {
+                    steps.push(Step::Ffmpeg);
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut lines = Vec::new();
+    for step in steps {
+        if let Err(error) = run_step(data_dir, step, &mut |line| lines.push(line)) {
+            lines.push(format!("{step:?} failed: {error:#}"));
+        }
+    }
+    lines.push("Finished.".to_owned());
+    let _ = fs::write(data_dir.join("install-tools.log"), lines.join("\n"));
 }
 
 #[cfg(windows)]

@@ -56,6 +56,11 @@ fn main() -> anyhow::Result<()> {
     };
     std::fs::create_dir_all(&data_dir)?;
     skratch::tools::remember_data_dir(&data_dir);
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().is_some_and(|arg| arg == "--install-tools") {
+        skratch::tools::install_from_args(&data_dir, &args[1..]);
+        return Ok(());
+    }
     let viewport = eframe::egui::ViewportBuilder::default()
         .with_inner_size([1360.0, 860.0])
         .with_min_inner_size([900.0, 600.0])

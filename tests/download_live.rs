@@ -90,7 +90,7 @@ fn real_yt_dlp_downloads_local_audio_and_library_indexes_it() {
     let music = temp.path().join("music");
     std::fs::create_dir(&music).unwrap();
     let mut downloader = Downloader::new(Arc::new(|| {}));
-    for format in [DownloadFormat::Best, DownloadFormat::Mp3] {
+    for format in [DownloadFormat::Mp3] {
         downloader
             .start(DownloadRequest {
                 // the generic extractor takes the title from the file name
@@ -115,14 +115,7 @@ fn real_yt_dlp_downloads_local_audio_and_library_indexes_it() {
                 DownloadEvent::Finished(path) => {
                     assert!(path.is_file());
                     assert_eq!(path.parent(), Some(music.as_path()));
-                    assert_eq!(
-                        path.extension().and_then(|ext| ext.to_str()),
-                        Some(if format == DownloadFormat::Mp3 {
-                            "mp3"
-                        } else {
-                            "m4a"
-                        })
-                    );
+                    assert_eq!(path.extension().and_then(|ext| ext.to_str()), Some("mp3"));
                     break;
                 }
                 DownloadEvent::Failed(error) => panic!("actual yt-dlp failed: {error}"),
@@ -141,7 +134,7 @@ fn real_yt_dlp_downloads_local_audio_and_library_indexes_it() {
     library.add_source(&music).unwrap();
     library.scan(false).unwrap();
     let tracks = library.tracks().unwrap();
-    assert_eq!(tracks.len(), 2);
+    assert_eq!(tracks.len(), 1);
     assert!(tracks.iter().all(|track| track.duration > 0.9));
     // "Clean up titles" took the artist out of the video title
     assert!(

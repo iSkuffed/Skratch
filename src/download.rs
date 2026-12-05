@@ -27,8 +27,9 @@ const ITEM_MARKER: &str = "__SKRATCH_ITEM__";
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum DownloadFormat {
+    /// "Best" was the source's own codec (often Opus in WebM); settings that saved it get MP3.
     #[default]
-    Best,
+    #[serde(alias = "Best")]
     Mp3,
     /// The picture too: best video and audio merged into one MP4.
     Video,
@@ -758,16 +759,10 @@ fn command_args(
             "bestaudio/best".into(),
             "--extract-audio".into(),
             "--audio-format".into(),
-            if request.format == DownloadFormat::Mp3 {
-                "mp3"
-            } else {
-                "best"
-            }
-            .into(),
+            "mp3".into(),
+            "--audio-quality".into(),
+            "0".into(),
         ]);
-    }
-    if request.format == DownloadFormat::Mp3 {
-        args.extend(["--audio-quality".into(), "0".into()]);
     }
     args.extend([
         "--embed-metadata".into(),

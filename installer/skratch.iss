@@ -1,7 +1,8 @@
 ; The Windows installer, built by the release workflow with Inno Setup:
 ;   iscc /DVersion=0.3.0 /DSource=path\to\folder\with\Skratch.exe installer\skratch.iss
 ; It installs for the current user only (no admin prompt), into %LOCALAPPDATA%\Programs\Skratch,
-; so the self-updater can still swap Skratch.exe in place. The library, settings and the mpv,
+; so the self-updater can still swap Skratch.exe in place. It offers to download mpv, yt-dlp and
+; ffmpeg (ticked by default) through `Skratch.exe --install-tools`. The library, settings and the mpv,
 ; yt-dlp and ffmpeg Skratch downloads live in %APPDATA%\skratch and survive an uninstall.
 
 #ifndef Version
@@ -26,7 +27,6 @@ DisableProgramGroupPage=yes
 PrivilegesRequired=lowest
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
-LicenseFile=..\LICENSE
 SetupIconFile=..\assets\icon.ico
 UninstallDisplayIcon={app}\Skratch.exe
 UninstallDisplayName=Skratch
@@ -39,6 +39,10 @@ OutputDir=..
 OutputBaseFilename=Skratch-{#Version}-windows-x86_64-setup
 
 [Tasks]
+; both ticked by default: without mpv Skratch cannot play anything. They download from the
+; official releases, check the checksums and skip what is already installed.
+Name: "mpv"; Description: "Download mpv, which plays your music (about 35 MB, needed)"; GroupDescription: "Players and tools Skratch uses:"
+Name: "downloads"; Description: "Download yt-dlp and ffmpeg, for song links and videos (about 120 MB)"; GroupDescription: "Players and tools Skratch uses:"
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"
 
 [Files]
@@ -50,6 +54,8 @@ Name: "{autoprograms}\Skratch"; Filename: "{app}\Skratch.exe"
 Name: "{autodesktop}\Skratch"; Filename: "{app}\Skratch.exe"; Tasks: desktopicon
 
 [Run]
+Filename: "{app}\Skratch.exe"; Parameters: "--install-tools mpv"; StatusMsg: "Downloading mpv..."; Tasks: mpv; Flags: waituntilterminated
+Filename: "{app}\Skratch.exe"; Parameters: "--install-tools downloads"; StatusMsg: "Downloading yt-dlp and ffmpeg..."; Tasks: downloads; Flags: waituntilterminated
 Filename: "{app}\Skratch.exe"; Description: "{cm:LaunchProgram,Skratch}"; Flags: nowait postinstall skipifsilent
 
 [UninstallDelete]
@@ -57,3 +63,13 @@ Filename: "{app}\Skratch.exe"; Description: "{cm:LaunchProgram,Skratch}"; Flags:
 Type: files; Name: "{app}\Skratch.exe.old"
 Type: files; Name: "{app}\Skratch.exe.new"
 Type: files; Name: "{app}\.skratch-update.part"
+
+[Code]
+// mpv is what plays the music, so leaving it out takes a second "yes"
+function NextButtonClick(CurPageID: Integer): Boolean;
+begin
+  Result := True;
+  if (CurPageID = wpSelectTasks) and not WizardIsTaskSelected('mpv') then
+    Result := MsgBox('Skratch cannot play anything without mpv. Only skip this if mpv is already ' +
+      'installed. Continue without downloading it?', mbConfirmation, MB_YESNO or MB_DEFBUTTON2) = IDYES;
+end;
