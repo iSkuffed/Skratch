@@ -16,7 +16,7 @@ Smoother videos of both themes are on the [website](https://iskuffed.github.io/S
 - **Now playing:** a spinning record that pulses with the bass, the visualizer, lyrics, queue and library in one page, and a full-screen visualizer.
 - **Themes:** Classic and Liquid Glass (frosted panels with the cover's colours glowing through) built in, and your own as TOML files. Window buttons go left or right as you like.
 - **Videos:** music videos play their picture, with an ambient glow in the video's colours around it.
-- **Downloads:** paste a link and `yt-dlp` + `ffmpeg` save the audio. Any site yt-dlp supports, no DRM services. A YouTube playlist link saves the whole playlist, skips songs you already have, and can make a Skratch playlist from it.
+- **Downloads:** paste a link and `yt-dlp` + `ffmpeg` save the audio. Any site yt-dlp supports, no DRM services. A YouTube playlist link saves the whole playlist, skips songs you already have, and can make a Skratch playlist from it. Spotify song, album and playlist links work through [spotDL](https://github.com/spotDL/spotify-downloader) (Skratch fetches it on request): Spotify's own audio is DRM-protected, so each song is found on YouTube and saved with Spotify's tags and cover.
 - **Tidy up:** finds duplicates and unfinished tags, suggests fixes from MusicBrainz that you apply or skip, and marks loose songs as "Singles".
 - **Playback:** queue, playlists, shuffle, repeat, gapless, fades between songs, loudness levelling, EQ, sleep timer, plays and ratings, media keys.
 - **Updates:** Skratch checks GitHub for a new version on start (you can turn this off), checks its signature and swaps itself in place.
@@ -25,7 +25,11 @@ Everything that talks to the internet is off until you ask for it or tick it. [M
 
 ## Install
 
-**Linux (x86_64):** download `Skratch-<version>-x86_64.AppImage` from [Releases](https://github.com/iSkuffed/Skratch/releases), run `chmod +x` on it and start it.
+**Linux (x86_64):** download `Skratch-<version>-x86_64.AppImage` from [Releases](https://github.com/iSkuffed/Skratch/releases), run `chmod +x` on it and start it. Settings > Setup > App menu adds it to your app launcher; the entry follows the file if you move it.
+
+**Arch Linux:** `skratch` on the AUR, for example `yay -S skratch`. It builds from source and pulls in mpv; yt-dlp and ffmpeg are optional.
+
+**Flatpak (x86_64):** download `Skratch-<version>-x86_64.flatpak` and run `flatpak install --user Skratch-<version>-x86_64.flatpak`. mpv comes inside it. Its data lives in `~/.var/app/io.github.iskuffed.Skratch/` instead of the folder below.
 
 **Windows (64-bit, early):** download `Skratch-<version>-windows-x86_64-setup.exe` and run it. It installs for your user only, so no admin prompt, adds Skratch to the Start menu and downloads mpv (and, if you leave it ticked, yt-dlp and ffmpeg) for you; uninstall it from Settings > Apps, which keeps your library. To run without installing, take `Skratch-<version>-windows-x86_64.zip` instead, unzip it and run `Skratch.exe`. Neither is code-signed, so SmartScreen may warn: More info, then Run anyway. This build has had less testing than the Linux one, so please open an issue if something is off.
 
@@ -42,9 +46,25 @@ The first launch has a welcome page that sets up the rest:
 
 - **Music folder:** where your music lives.
 - **mpv:** on Windows it is downloaded into Skratch's own folder. On Linux it runs your package manager (dnf, apt, pacman or zypper) through the desktop's password prompt, and shows the command if you'd rather run it yourself.
-- **Downloads (optional):** fetches `yt-dlp` and `ffmpeg` (with `ffprobe`) from their official releases, checks their checksums and keeps them in Skratch's folder. Nothing is installed system-wide. Besides downloading, `ffmpeg` and `ffprobe` are what let Skratch play the picture of a video file and read `.mkv` and `.webm` files, so install them (or run this step) if you use those.
+- **Downloads (optional):** fetches `yt-dlp` and `ffmpeg` (with `ffprobe`) from their official releases (and `spotDL`, if you ask for it, for Spotify links), checks their checksums and keeps them in Skratch's folder. Nothing is installed system-wide. Besides downloading, `ffmpeg` and `ffprobe` are what let Skratch play the picture of a video file and read `.mkv` and `.webm` files, so install them (or run this step) if you use those.
 
-Your library, cached artwork and settings live in `~/.local/share/skratch` (on Windows, `%APPDATA%\skratch\data`). Set `SKRATCH_DATA_DIR` to use a separate library.
+Your library, cached artwork and settings live in `~/.local/share/skratch` (on Windows, `%APPDATA%\skratch\data`). Set `SKRATCH_DATA_DIR` to use a separate library. If Skratch crashes, a report lands in the `logs` folder there; Settings > About counts them and opens the folder, and attaching one to an issue helps a lot.
+
+## Performance
+
+Measured on a synthetic library of 20,000 tracks in 2,000 albums, each with its own cover (Fedora, Ryzen 7 5700X, RTX 3060; memory is PSS as `ps_mem` reports it, mpv included while playing):
+
+| | |
+|---|---|
+| First scan of the 20,000 tracks, cold disk cache | 30 s |
+| Start-up with the library already known | 0.5 s to the window, library shown at once |
+| Memory, idle | 145 MB (116 MB of it with an empty library: graphics driver, fonts, interface) |
+| Memory, after scrolling every album cover and searching | 175 MB |
+| Memory, playing (Skratch + mpv) | 240 MB |
+| CPU, idle | 0.3% of one core |
+| CPU, playing | 12-19% of one core, from drawing the spinning record; mpv itself under 2% |
+
+To run it yourself: `bench/make-library.sh` makes the library, `bench/bench.py` times the scan and samples memory through a fixed round of scrolling, searching and playing in Xvfb, and `bench/gpu.sh` measures CPU on the real GPU in a headless gamescope. Set `BENCH` to where the library should go.
 
 ## Development
 

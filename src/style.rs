@@ -12,7 +12,7 @@ use std::{
     hash::{DefaultHasher, Hash, Hasher},
 };
 
-pub const HOME_URL: &str = "https://github.com/iSkuffed";
+pub const HOME_URL: &str = "https://iskuffed.github.io/Skratch/";
 
 pub use crate::theme::current as theme;
 

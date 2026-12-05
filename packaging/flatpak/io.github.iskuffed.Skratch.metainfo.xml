@@ -1,0 +1,53 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.iskuffed.Skratch</id>
+  <name>Skratch</name>
+  <summary>A vinyl-themed music player for the files you already have</summary>
+  <developer id="io.github.iskuffed">
+    <name>iSkuffed</name>
+  </developer>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>GPL-3.0-or-later</project_license>
+  <description>
+    <p>Skratch is a small, native music player and library. It plays the files in your own folders and never moves or copies them.</p>
+    <ul>
+      <li>Album, artist and track views that follow your folders as they change</li>
+      <li>Synced lyrics that light up word by word, from .lrc files, tags or online</li>
+      <li>A spinning record that pulses with the bass, a visualizer, and a frosted Liquid Glass theme</li>
+      <li>Save songs or whole playlists from links as MP3 or MP4</li>
+      <li>Tidy up: duplicates, half-filled tags and fixes from MusicBrainz</li>
+      <li>Gapless playback, fades, loudness levelling, an EQ and a sleep timer</li>
+    </ul>
+    <p>Nothing talks to the internet until you switch it on.</p>
+  </description>
+  <launchable type="desktop-id">io.github.iskuffed.Skratch.desktop</launchable>
+  <url type="homepage">https://iskuffed.github.io/Skratch/</url>
+  <url type="bugtracker">https://github.com/iSkuffed/Skratch/issues</url>
+  <url type="vcs-browser">https://github.com/iSkuffed/Skratch</url>
+  <screenshots>
+    <screenshot type="default">
+      <caption>Now playing in the Liquid Glass theme</caption>
+      <image>https://iskuffed.github.io/Skratch/media/liquid-glass.jpg</image>
+    </screenshot>
+    <screenshot>
+      <caption>Now playing in the Classic theme</caption>
+      <image>https://iskuffed.github.io/Skratch/media/classic.jpg</image>
+    </screenshot>
+  </screenshots>
+  <content_rating type="oars-1.1"/>
+  <branding>
+    <color type="primary" scheme_preference="light">#f1e7d6</color>
+    <color type="primary" scheme_preference="dark">#2a2420</color>
+  </branding>
+  <requires>
+    <display_length compare="ge">900</display_length>
+  </requires>
+  <supports>
+    <control>pointing</control>
+    <control>keyboard</control>
+  </supports>
+  <releases>
+    <release version="0.4.0" date="2026-12-06"/>
+    <release version="0.3.0" date="2026-12-05"/>
+  </releases>
+</component>

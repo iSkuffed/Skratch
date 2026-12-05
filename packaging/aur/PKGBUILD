@@ -1,0 +1,39 @@
+# Maintainer: iSkuffed <https://github.com/iSkuffed>
+# The release workflow fills in pkgver and sha256sums and pushes this to the AUR.
+pkgname=skratch
+pkgver=0.3.0
+pkgrel=1
+pkgdesc="A small, native, vinyl-themed music player and library"
+arch=('x86_64' 'aarch64')
+url="https://iskuffed.github.io/Skratch/"
+license=('GPL-3.0-or-later')
+depends=('mpv' 'dbus' 'gcc-libs' 'glibc' 'hicolor-icon-theme')
+makedepends=('cargo')
+optdepends=('yt-dlp: save songs from links'
+            'ffmpeg: downloads, the picture of video files, and .mkv/.webm files')
+options=('!lto')
+source=("$pkgname-$pkgver.tar.gz::https://github.com/iSkuffed/Skratch/archive/refs/tags/v$pkgver.tar.gz")
+sha256sums=('342428c98df159b8239977cb125dbc851ff200fd2670a7c1ebe5c16ef4db49c4')
+
+prepare() {
+  cd "Skratch-$pkgver"
+  export RUSTUP_TOOLCHAIN=stable
+  cargo fetch --locked --target "$(rustc -vV | sed -n 's/host: //p')"
+}
+
+build() {
+  cd "Skratch-$pkgver"
+  export RUSTUP_TOOLCHAIN=stable CARGO_TARGET_DIR=target
+  # updates come from pacman, so the app never offers GitHub releases
+  export SKRATCH_PACKAGED="the AUR"
+  cargo build --frozen --release
+}
+
+package() {
+  cd "Skratch-$pkgver"
+  install -Dm755 target/release/skratch "$pkgdir/usr/bin/skratch"
+  sed 's|^Exec=.*|Exec=skratch|' assets/skratch.desktop |
+    install -Dm644 /dev/stdin "$pkgdir/usr/share/applications/skratch.desktop"
+  install -Dm644 assets/icon.png "$pkgdir/usr/share/icons/hicolor/512x512/apps/skratch.png"
+  install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+}

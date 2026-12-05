@@ -25,6 +25,10 @@ const ASSET_END: &str = "x86_64.AppImage";
 #[cfg(not(windows))]
 const SUMS: &str = "SHA256SUMS";
 
+/// Set at build time by a package (the AUR, Flatpak) to the name of whatever updates Skratch
+/// there; such a build never asks GitHub for a new version.
+pub const PACKAGED: Option<&str> = option_env!("SKRATCH_PACKAGED");
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Release {
     /// Without the leading "v", like "0.2.0".
@@ -49,17 +53,34 @@ pub enum Msg {
 }
 
 /// The file this copy of Skratch runs from, when an update can replace it: the AppImage on
-/// Linux, the exe on Windows. A build run straight from cargo on Linux has none, so it can only
-/// point at the release page.
+/// Linux, the exe on Windows. A build run straight from cargo on Linux, or one a package manager
+/// installed, has none, so it can only point at the release page.
 pub fn target() -> Option<PathBuf> {
-    if !cfg!(target_arch = "x86_64") {
-        return None; // the only builds released
+    if !cfg!(target_arch = "x86_64") || PACKAGED.is_some() {
+        return None; // the only builds released; packages update themselves
     }
     #[cfg(windows)]
     let path = std::env::current_exe().ok();
     #[cfg(not(windows))]
-    let path = std::env::var_os("APPIMAGE").map(PathBuf::from);
+    let path = own_appimage(
+        std::env::var_os("APPIMAGE").map(PathBuf::from),
+        std::env::var_os("APPDIR").map(PathBuf::from),
+        std::env::current_exe().ok(),
+    );
     path.filter(|path| path.is_file())
+}
+
+/// `APPIMAGE` is inherited by everything an AppImage starts, so it only names Skratch's own file
+/// when this program runs from inside that AppImage's mount (`APPDIR`). Otherwise a Skratch
+/// started from another AppImage (a terminal, an editor) would update or link that one instead.
+#[cfg(not(windows))]
+fn own_appimage(
+    appimage: Option<PathBuf>,
+    appdir: Option<PathBuf>,
+    exe: Option<PathBuf>,
+) -> Option<PathBuf> {
+    let (appdir, exe) = (appdir?, exe?);
+    exe.starts_with(&appdir).then_some(appimage?)
 }
 
 /// Looks for a newer release on a background thread and sends what it found.
@@ -258,6 +279,26 @@ fn swap(part: &Path, target: &Path) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(not(windows))]
+    #[test]
+    fn only_the_appimage_we_run_inside_counts() {
+        let p = |s: &str| Some(PathBuf::from(s));
+        let ours = own_appimage(
+            p("/home/a/Skratch.AppImage"),
+            p("/tmp/.mount_SkratcX"),
+            p("/tmp/.mount_SkratcX/usr/bin/skratch"),
+        );
+        assert_eq!(ours, p("/home/a/Skratch.AppImage"));
+        // started from another AppImage's terminal: its variables are inherited, not ours
+        let theirs = own_appimage(
+            p("/home/a/Editor.AppImage"),
+            p("/tmp/.mount_EditorY"),
+            p("/home/a/Skratch/target/release/skratch"),
+        );
+        assert_eq!(theirs, None);
+        assert_eq!(own_appimage(None, None, p("/usr/bin/skratch")), None);
+    }
 
     /// "abc123  Skratch-9.9.9-x86_64.AppImage\n", signed with the release key.
     const SIGNED: &str = "abc123  Skratch-9.9.9-x86_64.AppImage\n";

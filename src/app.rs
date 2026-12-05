@@ -238,6 +238,8 @@ pub struct Skratch {
     wake: Arc<dyn Fn() + Send + Sync>,
     playing: bool,
     loaded: bool,
+    /// What the last "Add to app menu" press did, if it failed.
+    menu_note: String,
     pending_seek: Option<f64>,
     /// Player events set aside while a new song was loading, handled before newer ones.
     replay: VecDeque<PlayerEvent>,
@@ -249,6 +251,8 @@ pub struct Skratch {
     descending: bool,
     search: String,
     filtered: Vec<usize>,
+    /// The ids of `filtered`, made when it is, as the track list needs them every frame.
+    filtered_ids: Vec<i64>,
     groups: Vec<Group>,
     selected_group: Option<usize>,
     art: Artwork,
@@ -262,11 +266,14 @@ pub struct Skratch {
     folder_rx: Option<mpsc::Receiver<Option<PathBuf>>>,
     action: Option<Action>,
     last_save: Instant,
+    /// What the last save wrote, so an unchanged state is not written again.
+    saved: u64,
     last_desktop: Instant,
     downloader: Downloader,
     data_dir: PathBuf,
     tools: tools::Status,
     setup: Option<setup::Setup>,
+    tool_job: setup::ToolJob,
     download_url: String,
     download_status: String,
     download_log: std::collections::VecDeque<String>,
@@ -423,6 +430,7 @@ impl Skratch {
             data_dir,
             tools: tools::Status::default(),
             setup,
+            tool_job: setup::ToolJob::default(),
             download_url: String::new(),
             download_status: String::new(),
             download_log: std::collections::VecDeque::new(),
@@ -430,6 +438,7 @@ impl Skratch {
             wake: wake.clone(),
             playing: false,
             loaded: false,
+            menu_note: String::new(),
             pending_seek: None,
             replay: VecDeque::new(),
             duration: 0.0,
@@ -439,6 +448,7 @@ impl Skratch {
             descending: false,
             search: String::new(),
             filtered: Vec::new(),
+            filtered_ids: Vec::new(),
             groups: Vec::new(),
             selected_group: None,
             art: Artwork::new(cc.egui_ctx.clone()),
@@ -451,6 +461,7 @@ impl Skratch {
             folder_rx: None,
             action: None,
             last_save: Instant::now(),
+            saved: 0,
             last_desktop: Instant::now(),
             select_mode: false,
             dialog_picks: false,
@@ -513,7 +524,7 @@ impl Skratch {
         };
         app.refresh_tools();
         app.start_themes();
-        if !app.state.update_check_off {
+        if !app.state.update_check_off && skratch::update::PACKAGED.is_none() {
             app.check_for_updates();
         }
         app
@@ -628,6 +639,7 @@ impl Skratch {
             .collect();
         let mut filtered = std::mem::take(&mut self.filtered);
         self.sort_indices(&mut filtered);
+        self.filtered_ids = filtered.iter().map(|i| self.tracks[*i].id).collect();
         self.filtered = filtered;
         // Names that differ only in capitalisation are one group, shown as first spelled.
         let mut groups: BTreeMap<(String, String), Group> = BTreeMap::new();
@@ -1143,7 +1155,7 @@ impl Skratch {
     }
 
     fn save(&mut self) {
-        if let Err(e) = self.state.save(&self.state_path) {
+        if let Err(e) = self.state.save_changed(&self.state_path, &mut self.saved) {
             self.message(format!("Cannot save playback state: {e:#}"));
         }
     }
@@ -2275,13 +2287,13 @@ impl Skratch {
     }
 
     fn select_bar(&mut self, ui: &mut egui::Ui, ids: Vec<i64>) {
-        self.visible = ids.clone();
+        self.visible = ids;
         let typing = ui.ctx().wants_keyboard_input();
         if !typing
             && self.select_mode
             && ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::A))
         {
-            self.selected.extend(ids.iter().copied());
+            self.selected.extend(self.visible.iter().copied());
         }
         self.job_line(ui);
         ui.horizontal(|ui| {
@@ -2293,7 +2305,7 @@ impl Skratch {
             }
             if self.select_mode {
                 if ui.button("Select all").clicked() {
-                    self.selected.extend(ids.iter().copied());
+                    self.selected.extend(self.visible.iter().copied());
                 }
                 if ui.button("Clear").clicked() {
                     self.selected.clear();
@@ -2777,8 +2789,7 @@ impl Skratch {
                     ui.label(format!("{} matching tracks", self.filtered.len()));
                     if ui.add_enabled(!self.filtered.is_empty(), egui::Button::new("Play all")).clicked() { self.action = Some(Action::StartVisible(0)); }
                 });
-                let ids = self.filtered.iter().map(|i| self.tracks[*i].id).collect();
-                self.select_bar(ui, ids);
+                self.select_bar(ui, self.filtered_ids.clone());
                 style::scroll().id_salt("all-tracks").show_rows(ui, 40.0, self.filtered.len(), |ui, range| {
                     for r in range { let i = self.filtered[r]; self.track_row(ui, i, None, r); }
                 });
@@ -2790,11 +2801,16 @@ impl Skratch {
         ui.add_space(10.0);
         ui.heading("Downloads");
         ui.label(
-            RichText::new("Saves the audio, or the whole video, of a link into your music folder, using yt-dlp.")
+            RichText::new("Saves the audio, or the whole video, of a link into your music folder, using yt-dlp (and spotDL for Spotify links).")
                 .color(style::cream_dim()),
         );
         ui.add_space(14.0);
-        let ready = self.tools.downloads_ready();
+        let spotify = skratch::download::is_spotify_link(self.download_url.trim());
+        let ready = if spotify {
+            self.tools.spotdl.is_some() && self.tools.ffmpeg
+        } else {
+            self.tools.downloads_ready()
+        };
         let accent = self.accent;
         let card = Frame::new()
             .fill(style::raised().gamma_multiply(0.8))
@@ -2807,9 +2823,16 @@ impl Skratch {
                 card.show(ui, |ui| {
                     ui.set_width(ui.available_width());
                     ui.horizontal(|ui| {
-                        ui.colored_label(accent, "Downloading needs yt-dlp and ffmpeg.");
-                        if ui.button("Set up downloads...").clicked() {
-                            self.open_setup(true);
+                        ui.colored_label(
+                            accent,
+                            if spotify {
+                                "Spotify links need spotDL and ffmpeg."
+                            } else {
+                                "Downloading needs yt-dlp and ffmpeg."
+                            },
+                        );
+                        if ui.button("Get the tools...").clicked() {
+                            self.open_tools();
                         }
                     });
                 });
@@ -2837,9 +2860,17 @@ impl Skratch {
                     );
                     ui.label(dim(")."));
                 });
-                ui.label(dim(
-                    "Not Spotify, Apple Music or other DRM-protected services, and not links straight to a file.",
-                ));
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing.x = 0.0;
+                    ui.label(dim("Spotify links work too, through spotDL ("));
+                    if ui
+                        .link(RichText::new("get it in Settings").size(12.5))
+                        .clicked()
+                    {
+                        self.open_tools();
+                    }
+                    ui.label(dim("): each song is found on YouTube and saved as MP3 with Spotify's tags and cover. Not Apple Music or other DRM-protected services, and not links straight to a file."));
+                });
                 ui.label(dim(if self.state.download_playlist {
                     "A playlist link saves every item; each shows up in your library as it finishes."
                 } else {
@@ -2879,8 +2910,11 @@ impl Skratch {
                             });
                         ui.end_row();
                         ui.label("Format");
+                        // a Spotify link is always saved as MP3
+                        let shown = if spotify { DownloadFormat::Mp3 } else { self.state.download_format };
+                        ui.add_enabled_ui(!spotify, |ui| {
                         egui::ComboBox::from_id_salt("download-format")
-                            .selected_text(match self.state.download_format {
+                            .selected_text(match shown {
                                 DownloadFormat::Mp3 => "Audio (MP3)",
                                 DownloadFormat::Video => "Video (MP4)",
                             })
@@ -2896,6 +2930,7 @@ impl Skratch {
                                     "Video (MP4)",
                                 );
                             });
+                        });
                         ui.end_row();
                         ui.label("Playlists");
                         style::checkbox(ui,
@@ -2915,17 +2950,21 @@ impl Skratch {
                         ui.end_row();
                         ui.label("Titles");
                         ui.horizontal(|ui| {
-                            let mut clean = !self.state.download_keep_titles;
-                            if style::checkbox(ui, &mut clean, "Clean up titles")
+                            let mut clean = !self.state.download_keep_titles && !spotify;
+                            if ui.add_enabled_ui(!spotify, |ui| style::checkbox(ui, &mut clean, "Clean up titles")).inner
                                 .on_hover_text("Songs the site knows by name (YouTube Music) keep the site's own title and artist; the rest are worked out from the video title.")
                                 .changed()
                             {
                                 self.state.download_keep_titles = !clean;
                             }
-                            ui.label(dim("\"Artist - Song (Official Video)\" by a channel becomes Song by Artist"));
+                            ui.label(dim(if spotify {
+                                "Spotify already has the right titles"
+                            } else {
+                                "\"Artist - Song (Official Video)\" by a channel becomes Song by Artist"
+                            }));
                         });
                         ui.end_row();
-                        if self.state.download_format == DownloadFormat::Video {
+                        if self.state.download_format == DownloadFormat::Video && !spotify {
                             ui.label("Video quality");
                             egui::ComboBox::from_id_salt("download-quality")
                                 .selected_text(self.state.download_quality.title())
@@ -2945,7 +2984,7 @@ impl Skratch {
                     ui.add_space(6.0);
                     ui.label(
                         RichText::new(
-                            "\u{24d8}  Big playlists take a while. Songs are fetched one after another, and each one also gets its cover and tags, so a few hundred can take well over an hour. Skratch stays usable meanwhile, and every finished song is in your library straight away.",
+                            "\u{24d8}  Big playlists take a while, depending on your connection and how many songs there are. Skratch stays usable meanwhile, and every finished song is in your library straight away.",
                         )
                         .size(12.5)
                         .color(style::accent().gamma_multiply(0.85)),
@@ -2953,7 +2992,9 @@ impl Skratch {
                 }
                 ui.add_space(4.0);
                 ui.label(
-                    RichText::new(if self.state.download_format == DownloadFormat::Video {
+                    RichText::new(if spotify {
+                        "Each song is found on YouTube and saved as MP3, with the title, artist, album and cover from Spotify. A song YouTube does not have is left out, and the status says how many."
+                    } else if self.state.download_format == DownloadFormat::Video {
                         "Video saves the picture and sound as one MP4, which plays on the Video tab of Now playing. Tags and the cover are included when the site has them."
                     } else {
                         "MP3 at the best quality the site offers, which plays everywhere. Tags and the cover are included when the site has them."
@@ -2969,13 +3010,13 @@ impl Skratch {
                         && self.state.download_source.is_some()
                         && !self.download_url.trim().is_empty();
                     if ui
-                        .add_enabled(can, egui::Button::new(if self.state.download_format == DownloadFormat::Video { "Download video" } else { "Download audio" }))
+                        .add_enabled(can, egui::Button::new(if self.state.download_format == DownloadFormat::Video && !spotify { "Download video" } else { "Download audio" }))
                         .clicked()
                     {
                         let request = DownloadRequest {
                             url: self.download_url.trim().to_owned(),
                             destination: self.state.download_source.clone().unwrap(),
-                            format: self.state.download_format,
+                            format: if spotify { DownloadFormat::Mp3 } else { self.state.download_format },
                             quality: self.state.download_quality,
                             playlist: self.state.download_playlist,
                             clean_titles: !self.state.download_keep_titles,
@@ -2995,8 +3036,10 @@ impl Skratch {
                         match self.downloader.start(request) {
                             Ok(()) => {
                                 self.download_status = "Starting download...".into();
+                                let one_song = spotify
+                                    && skratch::download::is_spotify_track(self.download_url.trim());
                                 self.download_list =
-                                    self.state.download_playlist.then(|| DownloadList {
+                                    (self.state.download_playlist && !one_song).then(|| DownloadList {
                                         make: self.state.download_make_playlist,
                                         paths: Vec::new(),
                                         item: None,

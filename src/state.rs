@@ -426,11 +426,12 @@ pub enum SettingsPage {
     Appearance,
     NowPlaying,
     Library,
+    Tools,
     About,
 }
 
 impl SettingsPage {
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 9] = [
         Self::General,
         Self::Lyrics,
         Self::Suggestions,
@@ -438,6 +439,7 @@ impl SettingsPage {
         Self::Appearance,
         Self::NowPlaying,
         Self::Library,
+        Self::Tools,
         Self::About,
     ];
 
@@ -450,6 +452,7 @@ impl SettingsPage {
             Self::Appearance => "Appearance",
             Self::NowPlaying => "Now playing",
             Self::Library => "Library & folders",
+            Self::Tools => "Tools & downloads",
             Self::About => "About",
         }
     }
@@ -484,12 +487,21 @@ impl SavedState {
         Ok(state)
     }
 
-    pub fn save(&self, path: &Path) -> Result<()> {
+    /// Saves unless nothing changed since the save `last` remembers. This runs every few seconds,
+    /// and a long queue makes the file hundreds of KB, so an idle player writes nothing.
+    pub fn save_changed(&self, path: &Path, last: &mut u64) -> Result<()> {
+        let bytes = serde_json::to_vec(self)?;
+        let mut hasher = std::hash::DefaultHasher::new();
+        std::hash::Hash::hash(&bytes, &mut hasher);
+        let hash = std::hash::Hasher::finish(&hasher);
+        if hash == *last {
+            return Ok(());
+        }
         let mut temp = tempfile::NamedTempFile::new_in(path.parent().context("State directory")?)?;
-        serde_json::to_writer(&mut temp, self)?;
-        temp.flush()?;
+        temp.write_all(&bytes)?;
         temp.as_file().sync_all()?;
         temp.persist(path).context("Save player state")?;
+        *last = hash;
         Ok(())
     }
 }
@@ -506,12 +518,27 @@ mod tests {
         assert_eq!(state.volume, 70.0);
         state.queue.start(vec![1, 2, 3], 1);
         state.position = 42.5;
-        state.save(&path).unwrap();
+        state.save_changed(&path, &mut 0).unwrap();
         let loaded = SavedState::load(&path).unwrap();
         assert_eq!(loaded.queue.current_id(), Some(2));
         assert_eq!(loaded.position, 42.5);
         fs::write(&path, b"invalid json").unwrap();
         assert!(SavedState::load(&path).is_err());
         assert_eq!(fs::read(&path).unwrap(), b"invalid json");
+    }
+
+    #[test]
+    fn an_unchanged_state_is_not_written_again() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("player.json");
+        let mut state = SavedState::load(&path).unwrap();
+        let mut last = 0;
+        state.save_changed(&path, &mut last).unwrap();
+        fs::write(&path, b"marker").unwrap();
+        state.save_changed(&path, &mut last).unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"marker");
+        state.position = 3.0;
+        state.save_changed(&path, &mut last).unwrap();
+        assert_eq!(SavedState::load(&path).unwrap().position, 3.0);
     }
 }

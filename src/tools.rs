@@ -24,6 +24,8 @@ pub enum Step {
     YtDlp,
     Ffmpeg,
     UpdateYtDlp,
+    /// Also the update: a fresh copy replaces the old one.
+    SpotDl,
 }
 
 pub enum Msg {
@@ -45,6 +47,10 @@ pub struct Status {
     pub ffmpeg: bool,
     /// Set only for our own ffmpeg copy; a system ffmpeg is found by yt-dlp itself.
     pub ffmpeg_dir: Option<PathBuf>,
+    /// The spotDL to run for Spotify links, from PATH or from our own copy.
+    pub spotdl: Option<PathBuf>,
+    /// True when `spotdl` is the copy Skratch downloaded (the only one it updates).
+    pub spotdl_managed: bool,
 }
 
 impl Status {
@@ -68,6 +74,10 @@ pub fn on_path(name: &str) -> Option<PathBuf> {
 
 fn managed_yt_dlp(data_dir: &Path) -> PathBuf {
     data_dir.join("bin").join(format!("yt-dlp{EXE}"))
+}
+
+fn managed_spotdl(data_dir: &Path) -> PathBuf {
+    data_dir.join("bin").join(format!("spotdl{EXE}"))
 }
 
 /// The mpv Skratch fetched itself (Windows has no package manager to install it with).
@@ -130,6 +140,13 @@ pub fn detect(data_dir: &Path) -> Status {
         status.yt_dlp = Some(own);
         status.yt_dlp_managed = true;
     }
+    let own = managed_spotdl(data_dir);
+    if let Some(system) = on_path("spotdl") {
+        status.spotdl = Some(system);
+    } else if own.is_file() {
+        status.spotdl = Some(own);
+        status.spotdl_managed = true;
+    }
     let bin = managed_ffmpeg(data_dir).join("bin");
     if on_path("ffmpeg").is_some() && on_path("ffprobe").is_some() {
         status.ffmpeg = true;
@@ -173,6 +190,78 @@ pub fn can_install_mpv() -> bool {
     cfg!(windows) || (mpv_shell_line().is_some() && can_ask_for_password())
 }
 
+/// What a tool says its version is: the first line of `--version`.
+pub fn installed_version(program: &Path) -> Option<String> {
+    let mut command = Command::new(program);
+    hide_window(&mut command);
+    let output = command.arg("--version").stdin(Stdio::null()).output().ok()?;
+    let text = String::from_utf8_lossy(&output.stdout);
+    let line = text.lines().map(str::trim).find(|line| !line.is_empty())?;
+    Some(line.trim_start_matches('v').to_owned())
+}
+
+/// The newest release of a GitHub project, without the leading "v".
+pub fn latest_release(repo: &str) -> Result<String> {
+    let text = agent()
+        .get(&format!("https://api.github.com/repos/{repo}/releases/latest"))
+        .header("Accept", "application/vnd.github+json")
+        .call()?
+        .body_mut()
+        .with_config()
+        .limit(8 * 1024 * 1024)
+        .read_to_string()?;
+    let release: serde_json::Value = serde_json::from_str(&text)?;
+    let tag = release["tag_name"].as_str().context("the release has no version")?;
+    Ok(tag.trim_start_matches('v').to_owned())
+}
+
+/// Whether `latest` is a later version than `installed`; versions are dotted numbers
+/// (4.6.0, 2025.12.05), compared part by part.
+pub fn newer(latest: &str, installed: &str) -> bool {
+    let parts = |text: &str| -> Option<Vec<u64>> {
+        text.split('.').map(|part| part.parse().ok()).collect()
+    };
+    match (parts(latest), parts(installed)) {
+        (Some(latest), Some(installed)) => latest > installed,
+        _ => latest != installed,
+    }
+}
+
+/// One tool's version on this computer and the newest one published.
+#[derive(Debug, Clone, Default)]
+pub struct Found {
+    pub installed: Option<String>,
+    pub latest: Option<String>,
+}
+
+impl Found {
+    pub fn update_available(&self) -> bool {
+        match (&self.latest, &self.installed) {
+            (Some(latest), Some(installed)) => newer(latest, installed),
+            _ => false,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct Versions {
+    pub yt_dlp: Found,
+    pub spotdl: Found,
+}
+
+/// Looks up what is installed and what GitHub has. Slow (it runs the tools and goes online), so
+/// it only ever runs on a background thread, from a button.
+pub fn check_versions(status: &Status) -> Versions {
+    let find = |program: &Option<PathBuf>, repo: &str| Found {
+        installed: program.as_deref().and_then(installed_version),
+        latest: latest_release(repo).ok(),
+    };
+    Versions {
+        yt_dlp: find(&status.yt_dlp, "yt-dlp/yt-dlp"),
+        spotdl: find(&status.spotdl, "spotDL/spotify-downloader"),
+    }
+}
+
 /// Starts the steps in order on a background thread.
 pub fn run(
     data_dir: PathBuf,
@@ -202,6 +291,7 @@ fn run_step(data_dir: &Path, step: Step, log: &mut dyn FnMut(String)) -> Result<
         Step::YtDlp => install_yt_dlp(data_dir, log),
         Step::Ffmpeg => install_ffmpeg(data_dir, log),
         Step::UpdateYtDlp => update_yt_dlp(data_dir, log),
+        Step::SpotDl => install_spotdl(data_dir, log),
     }
 }
 
@@ -450,6 +540,60 @@ fn install_yt_dlp(data_dir: &Path, log: &mut dyn FnMut(String)) -> Result<()> {
     result
 }
 
+/// spotDL publishes one self-contained program per system, with its SHA-256 in the release listing.
+fn install_spotdl(data_dir: &Path, log: &mut dyn FnMut(String)) -> Result<()> {
+    const RELEASE: &str = "https://api.github.com/repos/spotDL/spotify-downloader/releases/latest";
+    let suffix = match (std::env::consts::OS, std::env::consts::ARCH) {
+        ("windows", "x86_64") => "-win32.exe",
+        ("linux", "x86_64") => "-linux",
+        (os, arch) => bail!("spotDL has no download for {os} on {arch}; install it yourself with pip"),
+    };
+    log("Looking up the latest spotDL...".to_owned());
+    let text = agent()
+        .get(RELEASE)
+        .header("Accept", "application/vnd.github+json")
+        .call()?
+        .body_mut()
+        .with_config()
+        .limit(8 * 1024 * 1024)
+        .read_to_string()?;
+    let (url, want) = spotdl_asset(&text, suffix)?;
+    let dir = data_dir.join("bin");
+    fs::create_dir_all(&dir)?;
+    let part = dir.join(".spotdl.part");
+    let result = (|| {
+        let got = download(&url, &part, "spotDL", log)?;
+        ensure!(got == want, "spotDL download failed its checksum");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&part, fs::Permissions::from_mode(0o755))?;
+        }
+        fs::rename(&part, managed_spotdl(data_dir)).context("put spotDL in place")
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(&part);
+    }
+    result
+}
+
+/// The spotDL program whose file name ends with `suffix` in a GitHub release listing, with its SHA-256.
+fn spotdl_asset(release_json: &str, suffix: &str) -> Result<(String, String)> {
+    let release: serde_json::Value = serde_json::from_str(release_json)?;
+    release["assets"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find_map(|asset| {
+            let name = asset["name"].as_str()?;
+            let url = asset["browser_download_url"].as_str()?;
+            let hash = asset["digest"].as_str()?.strip_prefix("sha256:")?;
+            (name.starts_with("spotdl-") && name.ends_with(suffix))
+                .then(|| (url.to_owned(), hash.to_ascii_lowercase()))
+        })
+        .context("no spotDL download with a checksum found for this system")
+}
+
 fn update_yt_dlp(data_dir: &Path, log: &mut dyn FnMut(String)) -> Result<()> {
     let program = managed_yt_dlp(data_dir);
     ensure!(
@@ -622,6 +766,26 @@ mod tests {
         header.set_size(body.len() as u64);
         header.set_mode(0o755);
         builder.append_data(&mut header, path, body).unwrap();
+    }
+
+    #[test]
+    fn newer_compares_dotted_numbers_part_by_part() {
+        assert!(newer("4.7.0", "4.6.0"));
+        assert!(newer("4.10.0", "4.9.9"));
+        assert!(newer("2025.12.05", "2025.11.30"));
+        assert!(!newer("4.6.0", "4.6.0"));
+        assert!(!newer("4.6.0", "4.7.0"));
+        assert!(!newer("2025.12.05", "2025.12.05.232904"));
+    }
+
+    #[test]
+    fn the_spotdl_program_for_this_system_is_chosen_with_its_checksum() {
+        let json = r#"{"assets":[{"name":"spotDL","browser_download_url":"u0","digest":"sha256:aa"},
+            {"name":"spotdl-4.6.0-linux","browser_download_url":"u1","digest":"sha256:BB"},
+            {"name":"spotdl-4.6.0-win32.exe","browser_download_url":"u2","digest":"sha256:cc"}]}"#;
+        assert_eq!(spotdl_asset(json, "-linux").unwrap(), ("u1".into(), "bb".into()));
+        assert_eq!(spotdl_asset(json, "-win32.exe").unwrap().0, "u2");
+        assert!(spotdl_asset(json, "-darwin").is_err());
     }
 
     #[test]

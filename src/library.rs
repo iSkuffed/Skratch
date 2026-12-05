@@ -338,6 +338,7 @@ impl Library {
             .collect();
         let mut all_found = HashSet::new();
         let mut parse_fallbacks = BTreeMap::<String, usize>::new();
+        let mut last_cover = LastCover::default();
         let transaction = self.connection.transaction()?;
 
         for source in source_paths {
@@ -510,7 +511,7 @@ impl Library {
                 }
 
                 let artwork = match parsed.embedded_art {
-                    Some(bytes) => match make_artwork(&bytes, "embedded".to_owned()) {
+                    Some(bytes) => match last_cover.artwork(&bytes, "embedded".to_owned()) {
                         Ok(Some(artwork)) => Some(artwork),
                         Ok(None) => None,
                         Err(error) => {
@@ -525,7 +526,11 @@ impl Library {
                 };
                 let artwork = match artwork {
                     Some(artwork) => Some(artwork),
-                    None => folder_artwork(file_path.parent().unwrap_or(&source), &mut report),
+                    None => folder_artwork(
+                        file_path.parent().unwrap_or(&source),
+                        &mut last_cover,
+                        &mut report,
+                    ),
                 };
                 let artwork_path = match artwork {
                     Some(artwork) => match store_artwork(&self.artwork_dir, track_id, artwork) {
@@ -1164,7 +1169,11 @@ fn orphan_artwork(transaction: &Transaction<'_>) -> Result<Vec<String>> {
         .collect::<rusqlite::Result<Vec<_>>>()?)
 }
 
-fn folder_artwork(directory: &Path, report: &mut ScanReport) -> Option<Artwork> {
+fn folder_artwork(
+    directory: &Path,
+    last_cover: &mut LastCover,
+    report: &mut ScanReport,
+) -> Option<Artwork> {
     for path in cover_candidates(directory) {
         let metadata = match fs::metadata(&path) {
             Ok(metadata) if metadata.is_file() => metadata,
@@ -1187,7 +1196,7 @@ fn folder_artwork(directory: &Path, report: &mut ScanReport) -> Option<Artwork> 
                 continue;
             }
         };
-        match make_artwork(&bytes, source) {
+        match last_cover.artwork(&bytes, source) {
             Ok(Some(mut artwork)) => {
                 artwork.size = metadata.len().min(i64::MAX as u64) as i64;
                 artwork.modified_ns = modified_ns(&metadata);
@@ -1239,6 +1248,32 @@ fn cover_candidates(directory: &Path) -> [PathBuf; 3] {
     ]
 }
 
+/// The thumbnail of the cover seen last. Every track of an album has the same cover, in its tags or
+/// its folder, and a scan goes through an album's tracks together, so it is made once per album.
+#[derive(Default)]
+struct LastCover(Option<(u64, Option<Vec<u8>>)>);
+
+impl LastCover {
+    fn artwork(&mut self, bytes: &[u8], source: String) -> Result<Option<Artwork>> {
+        let mut hasher = std::hash::DefaultHasher::new();
+        std::hash::Hash::hash(bytes, &mut hasher);
+        let key = std::hash::Hasher::finish(&hasher);
+        if let Some((last, png)) = &self.0
+            && *last == key
+        {
+            return Ok(png.clone().map(|png| Artwork {
+                png,
+                source,
+                size: bytes.len().min(i64::MAX as usize) as i64,
+                modified_ns: 0,
+            }));
+        }
+        let artwork = make_artwork(bytes, source)?;
+        self.0 = Some((key, artwork.as_ref().map(|artwork| artwork.png.clone())));
+        Ok(artwork)
+    }
+}
+
 fn make_artwork(bytes: &[u8], source: String) -> Result<Option<Artwork>> {
     const ARTWORK_MAX_ALLOC: u64 = 128 * 1024 * 1024;
     let mut reader = image::ImageReader::new(Cursor::new(bytes)).with_guessed_format()?;
@@ -1272,8 +1307,9 @@ fn store_artwork(
         .prefix(".skratch-art-")
         .suffix(".png")
         .tempfile_in(artwork_dir)?;
+    // no fsync: it cost 13 ms a cover, most of a scan, and a thumbnail is a cache made again from
+    // the song or its folder; the rename still means nobody reads a half-written one
     temporary.write_all(&artwork.png)?;
-    temporary.as_file().sync_all()?;
     fs::rename(temporary.path(), &path).context("install artwork thumbnail")?;
     // a cover picked online earlier is no longer the one in use
     let _ = fs::remove_file(path.with_extension("full"));

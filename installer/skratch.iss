@@ -1,5 +1,5 @@
 ; The Windows installer, built by the release workflow with Inno Setup:
-;   iscc /DVersion=0.3.0 /DSource=path\to\folder\with\Skratch.exe installer\skratch.iss
+;   iscc /DVersion=0.4.0 /DSource=path\to\folder\with\Skratch.exe installer\skratch.iss
 ; It installs for the current user only (no admin prompt), into %LOCALAPPDATA%\Programs\Skratch,
 ; so the self-updater can still swap Skratch.exe in place. It offers to download mpv, yt-dlp and
 ; ffmpeg (ticked by default) through `Skratch.exe --install-tools`. The library, settings and the mpv,

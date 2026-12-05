@@ -1,6 +1,6 @@
 name: Release
 
-# Builds the AppImage and the Windows zip. Pushing a tag like v0.1.0 also signs the checksum lists
+# Builds the AppImage, the Windows zip and installer, and a Flatpak bundle. Pushing a tag like v0.1.0 also signs the checksum lists
 # (the app checks that signature before it updates itself) and publishes it all as a GitHub Release;
 # "Run workflow" on the Actions tab builds one without publishing, to try it out.
 on:
@@ -97,9 +97,33 @@ jobs:
             Skratch-*-windows-x86_64-setup.exe
             SHA256SUMS-windows
 
+  flatpak:
+    # a bundle to install by hand until Skratch is on Flathub; a broken bundle never holds back the release
+    continue-on-error: true
+    runs-on: ubuntu-latest
+    container:
+      image: ghcr.io/flathub-infra/flatpak-github-actions:freedesktop-25.08
+      options: --privileged
+    steps:
+      - uses: actions/checkout@v4
+      - id: v
+        run: echo "version=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)" >> "$GITHUB_OUTPUT"
+      # the offline build needs every crate in Cargo.lock listed, so the list is made fresh
+      - name: List the crates
+        run: |
+          curl -fsSL -o gen.py https://raw.githubusercontent.com/flatpak/flatpak-builder-tools/9d86d336a39b9af38b86f114b6ce5820fe260f91/cargo/flatpak-cargo-generator.py
+          echo "0a2db6be87d75910facef28ab46d4d6460802e8419ab850d0caa6a364d26b380  gen.py" | sha256sum -c
+          python3 gen.py Cargo.lock -o packaging/flatpak/cargo-sources.json
+          rm gen.py
+      - uses: flatpak/flatpak-github-actions/flatpak-builder@v6
+        with:
+          bundle: Skratch-${{ steps.v.outputs.version }}-x86_64.flatpak
+          manifest-path: packaging/flatpak/io.github.iskuffed.Skratch.yml
+          cache-key: flatpak-${{ hashFiles('packaging/flatpak/*.yml') }}
+
   publish:
     if: startsWith(github.ref, 'refs/tags/')
-    needs: [appimage, windows]
+    needs: [appimage, windows, flatpak]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -134,8 +158,36 @@ jobs:
             Skratch-*.AppImage
             Skratch-*-windows-x86_64.zip
             Skratch-*-windows-x86_64-setup.exe
+            Skratch-*-x86_64.flatpak
             SHA256SUMS
             SHA256SUMS-windows
             SHA256SUMS.minisig
             SHA256SUMS-windows.minisig
           generate_release_notes: true
+
+  aur:
+    # pushes the new version to the AUR; skipped until the AUR_SSH_PRIVATE_KEY secret exists
+    needs: publish
+    # until the AUR account has the matching public key this fails, without touching the release
+    continue-on-error: true
+    runs-on: ubuntu-latest
+    env:
+      HAS_KEY: ${{ secrets.AUR_SSH_PRIVATE_KEY != '' }}
+    steps:
+      - uses: actions/checkout@v4
+        if: env.HAS_KEY == 'true'
+      - name: Set the version
+        if: env.HAS_KEY == 'true'
+        run: |
+          version="$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)"
+          sed -i "s/^pkgver=.*/pkgver=${version}/; s/^pkgrel=.*/pkgrel=1/" packaging/aur/PKGBUILD
+      - uses: KSXGitHub/github-actions-deploy-aur@v4.2.0
+        if: env.HAS_KEY == 'true'
+        with:
+          pkgname: skratch
+          pkgbuild: packaging/aur/PKGBUILD
+          updpkgsums: true
+          commit_username: iSkuffed
+          commit_email: 95553448+iSkuffed@users.noreply.github.com
+          ssh_private_key: ${{ secrets.AUR_SSH_PRIVATE_KEY }}
+          commit_message: Skratch ${{ github.ref_name }}

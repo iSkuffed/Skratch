@@ -198,7 +198,8 @@ static SETTINGS: &[Setting] = &[
         "Check for updates on start",
         "Each start, GitHub is asked whether a newer Skratch is out; if one is, a small notice offers it. Nothing is installed until you press Install, and only once its signature checks out.",
         Group::Updates,
-        PAGE,
+        // a package's own updates replace this, so packaged builds leave it out
+        if skratch::update::PACKAGED.is_some() { 0 } else { PAGE },
         |s| !s.update_check_off,
         |s, on| s.update_check_off = !on,
     ),
@@ -565,7 +566,11 @@ pub(super) fn shown(place: Place, group: Group) -> impl Iterator<Item = &'static
 pub(super) fn groups(place: Place) -> impl Iterator<Item = Group> {
     Group::ALL
         .into_iter()
-        .filter(move |&group| shown(place, group).next().is_some())
+        // Updates always says which version this is, even with its switch left out
+        .filter(move |&group| {
+            (group == Group::Updates && matches!(place, Place::Page))
+                || shown(place, group).next().is_some()
+        })
 }
 
 impl Skratch {
@@ -660,15 +665,19 @@ impl Skratch {
     fn group_cards(&mut self, ui: &mut egui::Ui, page: SettingsPage) {
         for group in groups(Place::Page).filter(|g| g.page() == page) {
             card(ui, group.title(), |ui| {
-                for (i, setting) in shown(Place::Page, group).enumerate() {
-                    if i > 0 {
+                let mut rows = 0;
+                for setting in shown(Place::Page, group) {
+                    if rows > 0 {
                         divider(ui);
                     }
+                    rows += 1;
                     self.page_row(ui, setting);
                 }
                 // actions that sit with a group's settings
                 if group == Group::Updates {
-                    divider(ui);
+                    if rows > 0 {
+                        divider(ui);
+                    }
                     self.update_row(ui);
                 }
             });
@@ -759,16 +768,21 @@ impl Skratch {
                         ui,
                         true,
                         "Run setup again",
-                        "Opens the welcome page: music folder, mpv for playback, and yt-dlp and ffmpeg for downloads.",
+                        "Opens the welcome page: music folder, mpv for playback, and the download tools. Each tool can also be fetched or updated on the Tools & downloads page.",
                         |ui| {
                             if ui.button("Run setup...").clicked() {
                                 self.open_setup(false);
                             }
                         },
                     );
+                    if let Some(appimage) = skratch::desktop::appimage() {
+                        divider(ui);
+                        self.menu_row(ui, &appimage);
+                    }
                 });
             }
             SettingsPage::Library => self.library_settings(ui),
+            SettingsPage::Tools => self.tools_settings(ui),
             SettingsPage::About => {
                 card(ui, "Skratch", |ui| {
                     row(
@@ -787,14 +801,65 @@ impl Skratch {
                             ui.ctx().copy_text(data.clone());
                         }
                     });
+                    divider(ui);
+                    let logs = skratch::crash::dir(&self.data_dir);
+                    let hint = match skratch::crash::count(&self.data_dir) {
+                        0 => "Nothing has gone wrong so far. If Skratch ever crashes, a report is saved here; attach it to a bug report.".to_owned(),
+                        1 => "1 report saved. Attach it to a bug report on GitHub.".to_owned(),
+                        n => format!("{n} reports saved. Attach the newest to a bug report on GitHub."),
+                    };
+                    row(ui, true, "Crash reports", &hint, |ui| {
+                        if ui.button("Open log folder").clicked() {
+                            let _ = std::fs::create_dir_all(&logs);
+                            style::open_external(logs.as_os_str());
+                        }
+                    });
                 });
             }
             _ => {}
         }
     }
 
+    /// Linux AppImage only: puts Skratch in the desktop's app menu, or takes it out.
+    fn menu_row(&mut self, ui: &mut egui::Ui, appimage: &std::path::Path) {
+        let added = skratch::desktop::is_added();
+        let hint = if !self.menu_note.is_empty() {
+            self.menu_note.clone()
+        } else if added {
+            "Skratch is in your app menu. If you move the AppImage, the entry follows it the next time Skratch starts.".to_owned()
+        } else {
+            "Adds Skratch with its icon to your desktop's app menu, so you can start it like any other app.".to_owned()
+        };
+        row(ui, true, "App menu", &hint, |ui| {
+            let press = ui.button(if added {
+                "Remove from app menu"
+            } else {
+                "Add to app menu"
+            });
+            if press.clicked() {
+                let result = if added {
+                    skratch::desktop::remove()
+                } else {
+                    skratch::desktop::add(appimage)
+                };
+                self.menu_note = match result {
+                    Ok(()) => String::new(),
+                    Err(error) => format!("That did not work: {error:#}"),
+                };
+            }
+        });
+    }
+
     /// Looks for a new version now, saying what the last look found.
     fn update_row(&mut self, ui: &mut egui::Ui) {
+        if let Some(packager) = skratch::update::PACKAGED {
+            let hint = format!(
+                "This is version {}, installed through {packager}, which also brings its updates.",
+                env!("CARGO_PKG_VERSION")
+            );
+            row(ui, true, "Updates", &hint, |_| {});
+            return;
+        }
         let hint = if self.updates.status.is_empty() {
             format!("This is version {}.", env!("CARGO_PKG_VERSION"))
         } else {
@@ -924,7 +989,7 @@ impl Skratch {
 }
 
 /// A titled, rounded card like the ones on the Downloads page.
-fn card(ui: &mut egui::Ui, title: &str, add: impl FnOnce(&mut egui::Ui)) {
+pub(super) fn card(ui: &mut egui::Ui, title: &str, add: impl FnOnce(&mut egui::Ui)) {
     ui.label(
         RichText::new(title.to_uppercase())
             .size(11.0)
@@ -945,7 +1010,7 @@ fn card(ui: &mut egui::Ui, title: &str, add: impl FnOnce(&mut egui::Ui)) {
 }
 
 /// One setting: its name with the explanation beneath, and the control on the right.
-fn row(
+pub(super) fn row(
     ui: &mut egui::Ui,
     enabled: bool,
     label: &str,
@@ -973,7 +1038,7 @@ fn text(ui: &mut egui::Ui, label: &str, hint: &str) {
     ui.label(RichText::new(hint).size(12.5).color(style::cream_dim()));
 }
 
-fn divider(ui: &mut egui::Ui) {
+pub(super) fn divider(ui: &mut egui::Ui) {
     let x = ui.max_rect().x_range();
     let y = ui.cursor().top();
     ui.painter().hline(

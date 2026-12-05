@@ -56,6 +56,7 @@ fn main() -> anyhow::Result<()> {
     };
     std::fs::create_dir_all(&data_dir)?;
     skratch::tools::remember_data_dir(&data_dir);
+    skratch::crash::install(&data_dir);
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.first().is_some_and(|arg| arg == "--install-tools") {
         skratch::tools::install_from_args(&data_dir, &args[1..]);
@@ -64,11 +65,13 @@ fn main() -> anyhow::Result<()> {
     let viewport = eframe::egui::ViewportBuilder::default()
         .with_inner_size([1360.0, 860.0])
         .with_min_inner_size([900.0, 600.0])
-        .with_app_id("skratch")
+        // a package with its own app id (Flatpak) sets it, so the desktop matches window and icon
+        .with_app_id(option_env!("SKRATCH_APP_ID").unwrap_or("skratch"))
         .with_decorations(false)
         .with_transparent(true);
     #[cfg(not(windows))]
     let viewport = viewport.with_icon(window_icon());
+    skratch::desktop::refresh();
     let options = eframe::NativeOptions {
         viewport,
         renderer: eframe::Renderer::Glow,
@@ -78,9 +81,15 @@ fn main() -> anyhow::Result<()> {
     let result = eframe::run_native(
         "Skratch",
         options,
-        Box::new(move |cc| Ok(Box::new(app::Shell::new(cc, data_dir)))),
+        Box::new({
+            let data_dir = data_dir.clone();
+            move |cc| Ok(Box::new(app::Shell::new(cc, data_dir)))
+        }),
     )
-    .map_err(|e| anyhow::anyhow!("{e}"));
+    .map_err(|e| anyhow::anyhow!("the window could not open: {e}"));
+    if let Err(error) = &result {
+        skratch::crash::record_error(&data_dir, error);
+    }
     // an update installed while it ran takes over now that everything is saved
     skratch::update::relaunch_if_asked();
     result

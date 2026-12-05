@@ -1,0 +1,116 @@
+# Build:  flatpak-builder --user --install --force-clean build packaging/flatpak/io.github.iskuffed.Skratch.yml
+# Bundle: flatpak build-bundle <repo> Skratch.flatpak io.github.iskuffed.Skratch
+# cargo-sources.json comes from flatpak-cargo-generator.py and must follow Cargo.lock.
+id: io.github.iskuffed.Skratch
+runtime: org.freedesktop.Platform
+runtime-version: '25.08'
+sdk: org.freedesktop.Sdk
+sdk-extensions:
+  - org.freedesktop.Sdk.Extension.rust-stable
+command: skratch
+finish-args:
+  - --share=ipc
+  - --socket=wayland
+  - --socket=fallback-x11
+  - --device=dri
+  - --socket=pulseaudio
+  # lyrics, covers and fixes are looked up online when switched on, and links are downloaded
+  - --share=network
+  # music folders can be anywhere, and tags are written back into the files
+  - --filesystem=home
+  - --filesystem=/media
+  - --filesystem=/run/media
+  - --own-name=org.mpris.MediaPlayer2.skratch
+cleanup:
+  - /include
+  - /lib/pkgconfig
+  - /share/man
+  - /share/doc
+  - '*.a'
+  - '*.la'
+modules:
+  # mpv plays the audio (Skratch runs it with --no-video), so it is built without video outputs
+  - name: libass
+    config-opts: [--disable-static]
+    sources:
+      - type: archive
+        url: https://github.com/libass/libass/releases/download/0.17.5/libass-0.17.5.tar.xz
+        sha256: 2dca25c0e0c837ddf00b52011b3f82cac1e4ddd3ad018227806b0c2288864acc
+
+  - name: libplacebo
+    buildsystem: meson
+    config-opts:
+      - -Dvulkan=disabled
+      - -Dopengl=disabled
+      - -Dd3d11=disabled
+      - -Dglslang=disabled
+      - -Dshaderc=disabled
+      - -Dlcms=disabled
+      - -Ddovi=disabled
+      - -Dlibdovi=disabled
+      - -Ddemos=false
+      - -Dtests=false
+    sources:
+      - type: git
+        url: https://github.com/haasn/libplacebo.git
+        tag: v7.387.0
+        commit: 275f7dea27924cdd34ab2e6c20e448b6bc4fab65
+
+  - name: mpv
+    buildsystem: meson
+    config-opts:
+      - -Dlibmpv=false
+      - -Dcplayer=true
+      - -Dlua=disabled
+      - -Djavascript=disabled
+      - -Dcplugins=disabled
+      - -Dmanpage-build=disabled
+      - -Dhtml-build=disabled
+      - -Dpdf-build=disabled
+      - -Dgl=disabled
+      - -Dvulkan=disabled
+      - -Dwayland=disabled
+      - -Dx11=disabled
+      - -Degl=disabled
+      - -Ddrm=disabled
+      - -Dvaapi=disabled
+      - -Dvdpau=disabled
+      - -Dlibarchive=disabled
+      - -Dlibbluray=disabled
+      - -Ddvdnav=disabled
+      - -Dcdda=disabled
+      - -Duchardet=disabled
+      - -Drubberband=disabled
+      - -Dzimg=disabled
+      - -Dlcms2=disabled
+      - -Djpeg=disabled
+      - -Dlibcurl=disabled
+      - -Dpipewire=enabled
+      - -Dpulse=enabled
+      - -Dalsa=enabled
+    sources:
+      - type: archive
+        url: https://github.com/mpv-player/mpv/archive/refs/tags/v0.42.0.tar.gz
+        sha256: bcfebbfa2b65a6d88dc97ea18117831072373e38b5785a2afb874ed4df5070dd
+
+  - name: skratch
+    buildsystem: simple
+    build-options:
+      append-path: /usr/lib/sdk/rust-stable/bin
+      env:
+        CARGO_HOME: /run/build/skratch/cargo
+        CARGO_NET_OFFLINE: 'true'
+        # updates come from Flatpak, so the app never offers GitHub releases
+        SKRATCH_PACKAGED: Flatpak
+        SKRATCH_APP_ID: io.github.iskuffed.Skratch
+    build-commands:
+      - cargo --offline build --release --locked
+      - install -Dm755 target/release/skratch /app/bin/skratch
+      - install -Dm644 assets/icon.png /app/share/icons/hicolor/512x512/apps/io.github.iskuffed.Skratch.png
+      - install -Dm644 packaging/flatpak/io.github.iskuffed.Skratch.desktop -t /app/share/applications
+      - install -Dm644 packaging/flatpak/io.github.iskuffed.Skratch.metainfo.xml -t /app/share/metainfo
+    sources:
+      - type: dir
+        path: ../..
+        skip: [target, docs, .jj, .git, .codegraph, RoadMap.html]
+      - cargo-sources.json

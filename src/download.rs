@@ -17,6 +17,9 @@ use std::{
 use tempfile::{Builder, NamedTempFile, TempDir};
 use url::Url;
 
+mod spotify;
+pub use spotify::{is_link as is_spotify_link, is_track as is_spotify_track};
+
 const MAX_URL_BYTES: usize = 8 * 1024;
 const MAX_LOG_LINE_BYTES: usize = 8 * 1024;
 const LOG_CHANNEL_CAPACITY: usize = 128;
@@ -124,6 +127,8 @@ pub struct Downloader {
     running: Arc<AtomicBool>,
     program: PathBuf,
     ffmpeg_dir: Option<PathBuf>,
+    /// spotDL and the ffmpeg it should use, for Spotify links.
+    spotdl: Option<(PathBuf, PathBuf)>,
 }
 
 #[derive(Clone)]
@@ -162,7 +167,13 @@ impl Downloader {
             running: Arc::new(AtomicBool::new(false)),
             program,
             ffmpeg_dir: None,
+            spotdl: None,
         }
+    }
+
+    /// Where spotDL and ffmpeg are; without them a Spotify link cannot be downloaded.
+    pub fn set_spotdl(&mut self, tools: Option<(PathBuf, PathBuf)>) {
+        self.spotdl = tools;
     }
 
     /// Which yt-dlp to run, and where to find ffmpeg when it is not on PATH.
@@ -178,6 +189,15 @@ impl Downloader {
         }
 
         let (url, destination) = validate_request(&request)?;
+        let spotdl = if spotify::is_link(url.as_str()) {
+            Some(
+                self.spotdl
+                    .clone()
+                    .context("Spotify links need spotDL, which is not set up")?,
+            )
+        } else {
+            None
+        };
         let stage = Builder::new()
             .prefix(".skratch-download-")
             .tempdir_in(&destination)
@@ -197,15 +217,26 @@ impl Downloader {
             .name("skratch-download".to_owned())
             .spawn(move || {
                 let _running = RunningGuard(running);
-                let result = run_download(
-                    (program, ffmpeg_dir),
-                    request,
-                    url,
-                    destination,
-                    stage,
-                    control.clone(),
-                    events.clone(),
-                );
+                let result = match spotdl {
+                    Some(tools) => spotify::run(
+                        tools,
+                        request,
+                        url,
+                        destination,
+                        stage,
+                        control.clone(),
+                        events.clone(),
+                    ),
+                    None => run_download(
+                        (program, ffmpeg_dir),
+                        request,
+                        url,
+                        destination,
+                        stage,
+                        control.clone(),
+                        events.clone(),
+                    ),
+                };
                 let event = match result {
                     Ok(event) => event,
                     Err(_error) if control.is_cancelled() => DownloadEvent::Cancelled,

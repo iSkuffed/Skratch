@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Skratch
+Comment=Music player
+Exec=skratch
+Icon=io.github.iskuffed.Skratch
+Terminal=false
+Categories=AudioVideo;Audio;Player;
+Keywords=Music;Audio;Player;Library;
+StartupWMClass=io.github.iskuffed.Skratch

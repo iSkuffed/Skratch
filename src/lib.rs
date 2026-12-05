@@ -1,5 +1,7 @@
 pub mod analysis;
 pub mod container;
+pub mod crash;
+pub mod desktop;
 pub mod download;
 pub mod genius;
 pub mod health;
