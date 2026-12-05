@@ -7,7 +7,7 @@
 <meta name="description" content="A small, native music player and library for Linux and Windows. Your files stay where they are; synced lyrics, a visualizer, downloads and themes.">
 <meta property="og:title" content="Skratch">
 <meta property="og:description" content="A small, native, vinyl-themed music player for Linux and Windows.">
-<meta property="og:image" content="https://iskuffed.github.io/Skratch/screenshots/now-playing.png">
+<meta property="og:image" content="https://iskuffed.github.io/Skratch/media/liquid-glass.jpg">
 <link rel="icon" href="img/icon.png">
 <link rel="stylesheet" href="site.css">
 </head>
@@ -47,9 +47,10 @@
     </div>
   </div>
   <figure class="window">
-    <img id="shot" src="screenshots/classic.gif" width="800" height="506" alt="Skratch in the Classic theme: albums, the library beside the turntable, and synced lyrics">
+    <video id="shot" src="media/classic.mp4" poster="media/classic.jpg" width="1360" height="860" autoplay muted loop playsinline
+      aria-label="Skratch in the Classic theme, skipping through three songs: the colours follow each cover, with lyrics, the visualizer and the library beside the turntable"></video>
   </figure>
-  <p class="caption" id="caption">Classic: dark and warm, tinted by the cover that's playing.</p>
+  <p class="caption" id="caption">Classic: a turntable on warm black, tinted by the cover that's playing.</p>
 </section>
 
 <section class="features" aria-labelledby="features-title">
@@ -96,24 +97,27 @@ cargo build --release
 </footer>
 
 <script>
-// theme switch: swaps the screenshot and recolours the page
+// theme switch: swaps the video and recolours the page
 const looks = {
-  classic: ["screenshots/classic.gif", "Skratch in the Classic theme: albums, the library beside the turntable, and synced lyrics",
-            "Classic: dark and warm, tinted by the cover that's playing."],
-  glass: ["screenshots/liquid.gif", "Skratch in the Liquid Glass theme: albums, the library on a frosted pane, and synced lyrics",
+  classic: ["media/classic", "Skratch in the Classic theme, skipping through three songs: the colours follow each cover, with lyrics, the visualizer and the library beside the turntable",
+            "Classic: a turntable on warm black, tinted by the cover that's playing."],
+  glass: ["media/liquid-glass", "Skratch in the Liquid Glass theme, skipping through three songs: the cover's colours glow through frosted panels, with lyrics, the visualizer and the library",
           "Liquid Glass: frosted panels with the cover's colours glowing through them."],
 };
+const shot = document.getElementById("shot");
+const still = matchMedia("(prefers-reduced-motion: reduce)").matches;
+if (still) { shot.removeAttribute("autoplay"); shot.controls = true; shot.pause(); }
 for (const b of document.querySelectorAll("[data-pick]")) {
   b.addEventListener("click", () => {
-    const pick = b.dataset.pick, [src, alt, text] = looks[pick];
+    const pick = b.dataset.pick, [base, label, text] = looks[pick];
     document.documentElement.dataset.theme = pick;
     for (const o of document.querySelectorAll("[data-pick]")) o.setAttribute("aria-checked", o === b);
-    const shot = document.getElementById("shot");
-    shot.src = src; shot.alt = alt;
+    shot.poster = base + ".jpg"; shot.src = base + ".mp4";
+    shot.setAttribute("aria-label", label);
+    if (!still) shot.play().catch(() => {});
     document.getElementById("caption").textContent = text;
   });
 }
-new Image().src = looks.glass[0];
 
 // the download links come from the newest release, so they never go stale
 const windows = /Windows/.test(navigator.userAgent);

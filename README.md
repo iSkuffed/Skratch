@@ -4,9 +4,9 @@ A small, native, vinyl-themed music player and library for Linux and Windows. Yo
 
 **[iskuffed.github.io/Skratch](https://iskuffed.github.io/Skratch/)**: downloads and a tour.
 
-![Liquid Glass theme: albums, the Library list on Now playing and synced lyrics](docs/screenshots/liquid.gif)
+![Skipping through three songs in the Liquid Glass theme: the colours follow each cover](docs/screenshots/colours.gif)
 
-![Classic theme: albums, the turntable with the Library list and synced lyrics](docs/screenshots/classic.gif)
+Smoother videos of both themes are on the [website](https://iskuffed.github.io/Skratch/).
 
 ## Features
 

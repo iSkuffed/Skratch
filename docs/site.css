@@ -124,7 +124,7 @@ h3 { font-size: 1.45rem; margin-top: 3rem; }
   box-shadow: 0 40px 120px var(--glow), 0 20px 50px rgba(0,0,0,.5);
   transition: box-shadow .6s ease;
 }
-.window img { width: 100%; }
+.window video { width: 100%; height: auto; display: block; background: var(--panel); }
 .caption { color: var(--dim); margin-top: 1rem; }
 
 /* features as a plain two-column list */
