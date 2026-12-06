@@ -443,6 +443,14 @@ impl SettingsPage {
         Self::About,
     ];
 
+    /// Whether the page lays its cards out in two columns when the window is wide enough.
+    pub fn columns(self) -> bool {
+        matches!(
+            self,
+            Self::General | Self::Lyrics | Self::Appearance | Self::NowPlaying | Self::Library
+        )
+    }
+
     pub fn title(self) -> &'static str {
         match self {
             Self::General => "General",

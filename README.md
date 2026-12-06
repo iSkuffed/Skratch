@@ -58,9 +58,9 @@ Measured on a synthetic library of 20,000 tracks in 2,000 albums, each with its 
 |---|---|
 | First scan of the 20,000 tracks, cold disk cache | 30 s |
 | Start-up with the library already known | 0.5 s to the window, library shown at once |
-| Memory, idle | 145 MB (116 MB of it with an empty library: graphics driver, fonts, interface) |
-| Memory, after scrolling every album cover and searching | 175 MB |
-| Memory, playing (Skratch + mpv) | 240 MB |
+| Memory, idle | 83 MB (55 MB of it with an empty library: graphics driver, interface) |
+| Memory, after scrolling every album cover and searching | 106 MB |
+| Memory, playing (Skratch + mpv) | 185 MB |
 | CPU, idle | 0.3% of one core |
 | CPU, playing | 12-19% of one core, from drawing the spinning record; mpv itself under 2% |
 

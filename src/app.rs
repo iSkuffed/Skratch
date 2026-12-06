@@ -1698,10 +1698,22 @@ impl Skratch {
                                     |ui| {
                                         ui.spacing_mut().slider_width = 110.0;
                                         let mut volume = self.state.volume;
+                                        // Three widgets, not one `Slider::text`: the slider puts
+                                        // its value and text in a row of its own, which sat a few
+                                        // pixels below the EQ and Sleep buttons.
                                         let slider = ui.add(
                                             egui::Slider::new(&mut volume, 0.0..=100.0)
-                                                .text("Volume"),
+                                                .show_value(false),
                                         );
+                                        let value = ui.add(
+                                            egui::DragValue::new(&mut volume)
+                                                .range(0.0..=100.0)
+                                                .max_decimals(0),
+                                        );
+                                        let label = ui.label("Volume");
+                                        let slider = slider.labelled_by(label.id)
+                                            | value.labelled_by(label.id)
+                                            | label;
                                         // scroll wheel: about 2 points per notch
                                         let wheel = if slider.hovered() {
                                             ui.input(|i| i.raw_scroll_delta.y)
@@ -2817,292 +2829,358 @@ impl Skratch {
             .stroke(egui::Stroke::new(1.0_f32, style::edge()))
             .corner_radius(egui::CornerRadius::same(10))
             .inner_margin(egui::Margin::same(16));
-        ui.scope(|ui| {
-            ui.set_max_width(680.0);
-            if !ready {
-                card.show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    ui.horizontal(|ui| {
-                        ui.colored_label(
-                            accent,
-                            if spotify {
-                                "Spotify links need spotDL and ffmpeg."
-                            } else {
-                                "Downloading needs yt-dlp and ffmpeg."
-                            },
-                        );
-                        if ui.button("Get the tools...").clicked() {
-                            self.open_tools();
-                        }
-                    });
+        // beside each other when the window is wide; the progress and the log then use the room
+        // the form leaves empty
+        let room = ui.available_width() - 12.0;
+        if room >= 2.0 * 400.0 + 24.0 {
+            let column = ((room - 24.0) / 2.0).min(720.0);
+            ui.horizontal_top(|ui| {
+                ui.spacing_mut().item_spacing.x = 24.0;
+                ui.vertical(|ui| {
+                    ui.set_width(column);
+                    self.download_form(ui, card, spotify, ready, accent);
                 });
-                ui.add_space(10.0);
-            }
+                ui.vertical(|ui| {
+                    ui.set_width(column);
+                    self.download_progress(ui, card, true);
+                });
+            });
+        } else {
+            ui.scope(|ui| {
+                ui.set_max_width(680.0);
+                self.download_form(ui, card, spotify, ready, accent);
+                self.download_progress(ui, card, false);
+            });
+        }
+    }
+
+    /// The link, the options and the button.
+    fn download_form(
+        &mut self,
+        ui: &mut egui::Ui,
+        card: Frame,
+        spotify: bool,
+        ready: bool,
+        accent: Color32,
+    ) {
+        if !ready {
             card.show(ui, |ui| {
                 ui.set_width(ui.available_width());
-                ui.label(RichText::new("Link").strong());
-                ui.add(
-                    egui::TextEdit::singleline(&mut self.download_url)
-                        .hint_text("https://www.youtube.com/watch?v=...")
-                        .desired_width(f32::INFINITY),
-                );
-                ui.add_space(2.0);
-                ui.add_space(4.0);
-                let dim = |text: &str| RichText::new(text).size(12.5).color(style::cream_dim());
-                ui.horizontal_wrapped(|ui| {
-                    ui.spacing_mut().item_spacing.x = 0.0;
-                    ui.label(dim(
-                        "Works with the sites yt-dlp supports: YouTube, SoundCloud, Bandcamp and many more (",
-                    ));
-                    ui.hyperlink_to(
-                        RichText::new("full list").size(12.5),
-                        "https://github.com/yt-dlp/yt-dlp/blob/master/supportedsites.md",
+                ui.horizontal(|ui| {
+                    ui.colored_label(
+                        accent,
+                        if spotify {
+                            "Spotify links need spotDL and ffmpeg."
+                        } else {
+                            "Downloading needs yt-dlp and ffmpeg."
+                        },
                     );
-                    ui.label(dim(")."));
-                });
-                ui.horizontal_wrapped(|ui| {
-                    ui.spacing_mut().item_spacing.x = 0.0;
-                    ui.label(dim("Spotify links work too, through spotDL ("));
-                    if ui
-                        .link(RichText::new("get it in Settings").size(12.5))
-                        .clicked()
-                    {
+                    if ui.button("Get the tools...").clicked() {
                         self.open_tools();
                     }
-                    ui.label(dim("): each song is found on YouTube and saved as MP3 with Spotify's tags and cover. Not Apple Music or other DRM-protected services, and not links straight to a file."));
                 });
-                ui.label(dim(if self.state.download_playlist {
-                    "A playlist link saves every item; each shows up in your library as it finishes."
-                } else {
-                    "A playlist link saves only its first item."
-                }));
-                ui.add_space(12.0);
-                if self
-                    .state
-                    .download_source
-                    .as_ref()
-                    .is_none_or(|path| !self.sources.contains(path))
+            });
+            ui.add_space(10.0);
+        }
+        card.show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.label(RichText::new("Link").strong());
+            ui.add(
+                egui::TextEdit::singleline(&mut self.download_url)
+                    .hint_text("https://www.youtube.com/watch?v=...")
+                    .desired_width(f32::INFINITY),
+            );
+            ui.add_space(2.0);
+            ui.add_space(4.0);
+            let dim = |text: &str| RichText::new(text).size(12.5).color(style::cream_dim());
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing.x = 0.0;
+                ui.label(dim(
+                    "Works with the sites yt-dlp supports: YouTube, SoundCloud, Bandcamp and many more (",
+                ));
+                ui.hyperlink_to(
+                    RichText::new("full list").size(12.5),
+                    "https://github.com/yt-dlp/yt-dlp/blob/master/supportedsites.md",
+                );
+                ui.label(dim(")."));
+            });
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing.x = 0.0;
+                ui.label(dim("Spotify links work too, through spotDL ("));
+                if ui
+                    .link(RichText::new("get it in Settings").size(12.5))
+                    .clicked()
                 {
-                    self.state.download_source = self.sources.first().cloned();
+                    self.open_tools();
                 }
-                egui::Grid::new("download-options")
-                    .num_columns(2)
-                    .spacing([14.0, 10.0])
-                    .show(ui, |ui| {
-                        ui.label("Save to");
-                        egui::ComboBox::from_id_salt("download-folder")
-                            .width(ui.available_width().min(480.0))
-                            .selected_text(
-                                self.state
-                                    .download_source
-                                    .as_ref()
-                                    .map(|path| path.display().to_string())
-                                    .unwrap_or_else(|| "Add a music folder first".into()),
-                            )
+                ui.label(dim("): each song is found on YouTube and saved as MP3 with Spotify's tags and cover. Not Apple Music or other DRM-protected services, and not links straight to a file."));
+            });
+            ui.label(dim(if self.state.download_playlist {
+                "A playlist link saves every item; each shows up in your library as it finishes."
+            } else {
+                "A playlist link saves only its first item."
+            }));
+            ui.add_space(12.0);
+            if self
+                .state
+                .download_source
+                .as_ref()
+                .is_none_or(|path| !self.sources.contains(path))
+            {
+                self.state.download_source = self.sources.first().cloned();
+            }
+            egui::Grid::new("download-options")
+                .num_columns(2)
+                .spacing([14.0, 10.0])
+                .show(ui, |ui| {
+                    ui.label("Save to");
+                    egui::ComboBox::from_id_salt("download-folder")
+                        .width(ui.available_width().min(480.0))
+                        .selected_text(
+                            self.state
+                                .download_source
+                                .as_ref()
+                                .map(|path| path.display().to_string())
+                                .unwrap_or_else(|| "Add a music folder first".into()),
+                        )
+                        .show_ui(ui, |ui| {
+                            for path in &self.sources {
+                                ui.selectable_value(
+                                    &mut self.state.download_source,
+                                    Some(path.clone()),
+                                    path.display().to_string(),
+                                );
+                            }
+                        });
+                    ui.end_row();
+                    ui.label("Format");
+                    // a Spotify link is always saved as MP3
+                    let shown = if spotify { DownloadFormat::Mp3 } else { self.state.download_format };
+                    ui.add_enabled_ui(!spotify, |ui| {
+                    egui::ComboBox::from_id_salt("download-format")
+                        .selected_text(match shown {
+                            DownloadFormat::Mp3 => "Audio (MP3)",
+                            DownloadFormat::Video => "Video (MP4)",
+                        })
+                        .show_ui(ui, |ui| {
+                            ui.selectable_value(
+                                &mut self.state.download_format,
+                                DownloadFormat::Mp3,
+                                "Audio (MP3)",
+                            );
+                            ui.selectable_value(
+                                &mut self.state.download_format,
+                                DownloadFormat::Video,
+                                "Video (MP4)",
+                            );
+                        });
+                    });
+                    ui.end_row();
+                    ui.label("Playlists");
+                    style::checkbox(ui,
+                        &mut self.state.download_playlist,
+                        "Download the whole playlist when the link is one",
+                    );
+                    ui.end_row();
+                    ui.label("");
+                    ui.add_enabled_ui(self.state.download_playlist, |ui| {
+                        style::checkbox(ui, &mut self.state.download_skip_known, "Skip songs I already have")
+                    });
+                    ui.end_row();
+                    ui.label("");
+                    ui.add_enabled_ui(self.state.download_playlist, |ui| {
+                        style::checkbox(ui, &mut self.state.download_make_playlist, "Also make it a playlist in Skratch")
+                    });
+                    ui.end_row();
+                    ui.label("Titles");
+                    ui.horizontal(|ui| {
+                        let mut clean = !self.state.download_keep_titles && !spotify;
+                        if ui.add_enabled_ui(!spotify, |ui| style::checkbox(ui, &mut clean, "Clean up titles")).inner
+                            .on_hover_text("Songs the site knows by name (YouTube Music) keep the site's own title and artist; the rest are worked out from the video title.")
+                            .changed()
+                        {
+                            self.state.download_keep_titles = !clean;
+                        }
+                        ui.label(dim(if spotify {
+                            "Spotify already has the right titles"
+                        } else {
+                            "\"Artist - Song (Official Video)\" by a channel becomes Song by Artist"
+                        }));
+                    });
+                    ui.end_row();
+                    if self.state.download_format == DownloadFormat::Video && !spotify {
+                        ui.label("Video quality");
+                        egui::ComboBox::from_id_salt("download-quality")
+                            .selected_text(self.state.download_quality.title())
                             .show_ui(ui, |ui| {
-                                for path in &self.sources {
+                                for quality in skratch::download::VideoQuality::ALL {
                                     ui.selectable_value(
-                                        &mut self.state.download_source,
-                                        Some(path.clone()),
-                                        path.display().to_string(),
+                                        &mut self.state.download_quality,
+                                        quality,
+                                        quality.title(),
                                     );
                                 }
                             });
                         ui.end_row();
-                        ui.label("Format");
-                        // a Spotify link is always saved as MP3
-                        let shown = if spotify { DownloadFormat::Mp3 } else { self.state.download_format };
-                        ui.add_enabled_ui(!spotify, |ui| {
-                        egui::ComboBox::from_id_salt("download-format")
-                            .selected_text(match shown {
-                                DownloadFormat::Mp3 => "Audio (MP3)",
-                                DownloadFormat::Video => "Video (MP4)",
-                            })
-                            .show_ui(ui, |ui| {
-                                ui.selectable_value(
-                                    &mut self.state.download_format,
-                                    DownloadFormat::Mp3,
-                                    "Audio (MP3)",
-                                );
-                                ui.selectable_value(
-                                    &mut self.state.download_format,
-                                    DownloadFormat::Video,
-                                    "Video (MP4)",
-                                );
-                            });
-                        });
-                        ui.end_row();
-                        ui.label("Playlists");
-                        style::checkbox(ui,
-                            &mut self.state.download_playlist,
-                            "Download the whole playlist when the link is one",
-                        );
-                        ui.end_row();
-                        ui.label("");
-                        ui.add_enabled_ui(self.state.download_playlist, |ui| {
-                            style::checkbox(ui, &mut self.state.download_skip_known, "Skip songs I already have")
-                        });
-                        ui.end_row();
-                        ui.label("");
-                        ui.add_enabled_ui(self.state.download_playlist, |ui| {
-                            style::checkbox(ui, &mut self.state.download_make_playlist, "Also make it a playlist in Skratch")
-                        });
-                        ui.end_row();
-                        ui.label("Titles");
-                        ui.horizontal(|ui| {
-                            let mut clean = !self.state.download_keep_titles && !spotify;
-                            if ui.add_enabled_ui(!spotify, |ui| style::checkbox(ui, &mut clean, "Clean up titles")).inner
-                                .on_hover_text("Songs the site knows by name (YouTube Music) keep the site's own title and artist; the rest are worked out from the video title.")
-                                .changed()
-                            {
-                                self.state.download_keep_titles = !clean;
-                            }
-                            ui.label(dim(if spotify {
-                                "Spotify already has the right titles"
-                            } else {
-                                "\"Artist - Song (Official Video)\" by a channel becomes Song by Artist"
-                            }));
-                        });
-                        ui.end_row();
-                        if self.state.download_format == DownloadFormat::Video && !spotify {
-                            ui.label("Video quality");
-                            egui::ComboBox::from_id_salt("download-quality")
-                                .selected_text(self.state.download_quality.title())
-                                .show_ui(ui, |ui| {
-                                    for quality in skratch::download::VideoQuality::ALL {
-                                        ui.selectable_value(
-                                            &mut self.state.download_quality,
-                                            quality,
-                                            quality.title(),
-                                        );
-                                    }
-                                });
-                            ui.end_row();
-                        }
-                    });
-                if self.state.download_playlist {
-                    ui.add_space(6.0);
-                    ui.label(
-                        RichText::new(
-                            "\u{24d8}  Big playlists take a while, depending on your connection and how many songs there are. Skratch stays usable meanwhile, and every finished song is in your library straight away.",
-                        )
-                        .size(12.5)
-                        .color(style::accent().gamma_multiply(0.85)),
-                    );
-                }
-                ui.add_space(4.0);
+                    }
+                });
+            if self.state.download_playlist {
+                ui.add_space(6.0);
                 ui.label(
-                    RichText::new(if spotify {
-                        "Each song is found on YouTube and saved as MP3, with the title, artist, album and cover from Spotify. A song YouTube does not have is left out, and the status says how many."
-                    } else if self.state.download_format == DownloadFormat::Video {
-                        "Video saves the picture and sound as one MP4, which plays on the Video tab of Now playing. Tags and the cover are included when the site has them."
-                    } else {
-                        "MP3 at the best quality the site offers, which plays everywhere. Tags and the cover are included when the site has them."
-                    })
+                    RichText::new(
+                        "\u{24d8}  Big playlists take a while, depending on your connection and how many songs there are. Skratch stays usable meanwhile, and every finished song is in your library straight away.",
+                    )
+                    .size(12.5)
+                    .color(style::accent().gamma_multiply(0.85)),
+                );
+            }
+            ui.add_space(4.0);
+            ui.label(
+                RichText::new(if spotify {
+                    "Each song is found on YouTube and saved as MP3, with the title, artist, album and cover from Spotify. A song YouTube does not have is left out, and the status says how many."
+                } else if self.state.download_format == DownloadFormat::Video {
+                    "Video saves the picture and sound as one MP4, which plays on the Video tab of Now playing. Tags and the cover are included when the site has them."
+                } else {
+                    "MP3 at the best quality the site offers, which plays everywhere. Tags and the cover are included when the site has them."
+                })
+                    .size(12.5)
+                    .color(style::cream_dim()),
+            );
+            ui.add_space(14.0);
+            let running = self.downloader.is_running();
+            ui.horizontal(|ui| {
+                let can = !running
+                    && ready
+                    && self.state.download_source.is_some()
+                    && !self.download_url.trim().is_empty();
+                if ui
+                    .add_enabled(can, egui::Button::new(if self.state.download_format == DownloadFormat::Video && !spotify { "Download video" } else { "Download audio" }))
+                    .clicked()
+                {
+                    let request = DownloadRequest {
+                        url: self.download_url.trim().to_owned(),
+                        destination: self.state.download_source.clone().unwrap(),
+                        format: if spotify { DownloadFormat::Mp3 } else { self.state.download_format },
+                        quality: self.state.download_quality,
+                        playlist: self.state.download_playlist,
+                        clean_titles: !self.state.download_keep_titles,
+                        // downloaded files are named after the item's id
+                        skip: (self.state.download_playlist
+                            && self.state.download_skip_known)
+                            .then(|| {
+                                self.tracks
+                                    .iter()
+                                    .filter_map(|t| {
+                                        t.path.file_stem()?.to_str().map(str::to_owned)
+                                    })
+                                    .collect()
+                            }),
+                    };
+                    self.download_log.clear();
+                    match self.downloader.start(request) {
+                        Ok(()) => {
+                            self.download_status = "Starting download...".into();
+                            let one_song = spotify
+                                && skratch::download::is_spotify_track(self.download_url.trim());
+                            self.download_list =
+                                (self.state.download_playlist && !one_song).then(|| DownloadList {
+                                    make: self.state.download_make_playlist,
+                                    paths: Vec::new(),
+                                    item: None,
+                                    last_rescan: None,
+                                    done: None,
+                                });
+                        }
+                        Err(e) => {
+                            self.download_status = format!("Cannot start download: {e:#}")
+                        }
+                    }
+                }
+                if ui
+                    .add_enabled(running, egui::Button::new("Cancel"))
+                    .clicked()
+                {
+                    self.downloader.cancel();
+                    self.download_status = "Cancelling...".into();
+                }
+                if running {
+                    ui.spinner();
+                }
+            });
+        });
+    }
+
+    /// How the download is going, and the log. `wide`: the log is a card of its own instead of
+    /// a section that folds away.
+    fn download_progress(&mut self, ui: &mut egui::Ui, card: Frame, wide: bool) {
+        if wide && self.download_status.is_empty() {
+            card.show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.label(RichText::new("Progress").strong());
+                ui.label(
+                    RichText::new("Nothing is downloading. Paste a link and press the button; how it is going shows here.")
                         .size(12.5)
                         .color(style::cream_dim()),
                 );
-                ui.add_space(14.0);
-                let running = self.downloader.is_running();
-                ui.horizontal(|ui| {
-                    let can = !running
-                        && ready
-                        && self.state.download_source.is_some()
-                        && !self.download_url.trim().is_empty();
-                    if ui
-                        .add_enabled(can, egui::Button::new(if self.state.download_format == DownloadFormat::Video && !spotify { "Download video" } else { "Download audio" }))
-                        .clicked()
-                    {
-                        let request = DownloadRequest {
-                            url: self.download_url.trim().to_owned(),
-                            destination: self.state.download_source.clone().unwrap(),
-                            format: if spotify { DownloadFormat::Mp3 } else { self.state.download_format },
-                            quality: self.state.download_quality,
-                            playlist: self.state.download_playlist,
-                            clean_titles: !self.state.download_keep_titles,
-                            // downloaded files are named after the item's id
-                            skip: (self.state.download_playlist
-                                && self.state.download_skip_known)
-                                .then(|| {
-                                    self.tracks
-                                        .iter()
-                                        .filter_map(|t| {
-                                            t.path.file_stem()?.to_str().map(str::to_owned)
-                                        })
-                                        .collect()
-                                }),
-                        };
-                        self.download_log.clear();
-                        match self.downloader.start(request) {
-                            Ok(()) => {
-                                self.download_status = "Starting download...".into();
-                                let one_song = spotify
-                                    && skratch::download::is_spotify_track(self.download_url.trim());
-                                self.download_list =
-                                    (self.state.download_playlist && !one_song).then(|| DownloadList {
-                                        make: self.state.download_make_playlist,
-                                        paths: Vec::new(),
-                                        item: None,
-                                        last_rescan: None,
-                                        done: None,
-                                    });
-                            }
-                            Err(e) => {
-                                self.download_status = format!("Cannot start download: {e:#}")
-                            }
-                        }
-                    }
-                    if ui
-                        .add_enabled(running, egui::Button::new("Cancel"))
-                        .clicked()
-                    {
-                        self.downloader.cancel();
-                        self.download_status = "Cancelling...".into();
-                    }
-                    if running {
-                        ui.spinner();
-                    }
-                });
             });
-            if !self.download_status.is_empty() {
-                ui.add_space(10.0);
-                card.show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    if let Some((item, total)) = self
-                        .download_list
-                        .as_ref()
-                        .filter(|_| self.downloader.is_running())
-                        .and_then(|list| list.item)
-                    {
-                        let saved = self.download_list.as_ref().map_or(0, |l| l.paths.len());
-                        ui.label(
-                            RichText::new(format!(
-                                "Track {item} of {total} \u{b7} {saved} saved"
-                            ))
-                            .strong(),
-                        );
-                    }
-                    ui.add(egui::Label::new(&self.download_status).wrap());
+        }
+        if !self.download_status.is_empty() {
+            ui.add_space(10.0);
+            card.show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                if let Some((item, total)) = self
+                    .download_list
+                    .as_ref()
+                    .filter(|_| self.downloader.is_running())
+                    .and_then(|list| list.item)
+                {
+                    let saved = self.download_list.as_ref().map_or(0, |l| l.paths.len());
                     ui.label(
-                        RichText::new("Finished downloads appear in the library by themselves.")
-                            .small()
+                        RichText::new(format!(
+                            "Track {item} of {total} \u{b7} {saved} saved"
+                        ))
+                        .strong(),
+                    );
+                }
+                ui.add(egui::Label::new(&self.download_status).wrap());
+                ui.label(
+                    RichText::new("Finished downloads appear in the library by themselves.")
+                        .small()
+                        .color(style::cream_dim()),
+                );
+            });
+        }
+        if wide {
+            ui.add_space(10.0);
+            card.show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.label(RichText::new("Download details").strong());
+                ui.add_space(4.0);
+                self.download_log_view(ui);
+            });
+        } else {
+            ui.add_space(8.0);
+            egui::CollapsingHeader::new("Download details").show(ui, |ui| self.download_log_view(ui));
+        }
+    }
+
+    fn download_log_view(&self, ui: &mut egui::Ui) {
+        style::scroll()
+            .id_salt("download-log")
+            .max_height(420.0)
+            .stick_to_bottom(true)
+            .show(ui, |ui| {
+                if self.download_log.is_empty() {
+                    ui.label(
+                        RichText::new("What yt-dlp and spotDL print while they work shows here.")
+                            .size(12.5)
                             .color(style::cream_dim()),
                     );
-                });
-            }
-            ui.add_space(8.0);
-            egui::CollapsingHeader::new("Download details").show(ui, |ui| {
-                style::scroll()
-                    .id_salt("download-log")
-                    .max_height(260.0)
-                    .stick_to_bottom(true)
-                    .show(ui, |ui| {
-                        for line in &self.download_log {
-                            ui.label(egui::RichText::new(line).monospace().small());
-                        }
-                    });
+                }
+                for line in &self.download_log {
+                    ui.label(egui::RichText::new(line).monospace().small());
+                }
             });
-        });
     }
 
     /// Tracks of one album share a cover; tracks without an album each get their own.

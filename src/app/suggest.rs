@@ -389,9 +389,14 @@ impl Skratch {
         self.mark_suggested(id, SUGGEST_NEVER);
     }
 
-    /// The panel of a card: its background and edge.
-    fn card_frame(ui: &egui::Ui, rect: Rect) {
-        let radius = CornerRadius::same(style::theme().shape.card_radius);
+    /// The panel of a card: a pane of glass if the theme has it, else a flat fill and an edge.
+    fn card_frame(&self, ui: &egui::Ui, rect: Rect) {
+        let theme = style::theme();
+        if theme.glass.enabled {
+            self.glass_card(ui, rect, theme.shape.card_radius, true);
+            return;
+        }
+        let radius = CornerRadius::same(theme.shape.card_radius);
         ui.painter()
             .rect_filled(rect, radius, style::panel().gamma_multiply(0.94));
         ui.painter().rect_stroke(
@@ -465,7 +470,7 @@ impl Skratch {
         let (has_tags, has_cover) = (!choice.changes.is_empty(), choice.cover.is_some());
         let mut step = 0_i32;
         let mut answer = None;
-        Self::card_frame(ui, rect);
+        self.card_frame(ui, rect);
         let inner = rect.shrink2(vec2(12.0, 8.0));
         ui.scope_builder(egui::UiBuilder::new().max_rect(inner), |ui| {
             ui.set_clip_rect(inner);
@@ -568,9 +573,14 @@ impl Skratch {
         };
         let mut undo = false;
         let mut done = false;
-        Self::card_frame(ui, rect);
+        // only as tall as its contents were last frame: there is no picture to fill the rest
+        let height_id = egui::Id::new("applied-card-height");
+        let last: Option<f32> = ui.data(|d| d.get_temp(height_id));
+        let mut card = rect;
+        card.set_height(last.unwrap_or(rect.height()).min(rect.height()));
+        self.card_frame(ui, card);
         let inner = rect.shrink2(vec2(12.0, 8.0));
-        ui.scope_builder(egui::UiBuilder::new().max_rect(inner), |ui| {
+        let contents = ui.scope_builder(egui::UiBuilder::new().max_rect(inner), |ui| {
             ui.set_clip_rect(inner);
             ui.set_width(inner.width());
             ui.spacing_mut().item_spacing = vec2(6.0, 4.0);
@@ -609,6 +619,11 @@ impl Skratch {
                 }
             });
         });
+        let height = contents.response.rect.height() + 16.0;
+        if last != Some(height) {
+            ui.data_mut(|d| d.insert_temp(height_id, height));
+            ui.ctx().request_repaint();
+        }
         if undo {
             self.undo_suggestion(track.id);
         } else if done {

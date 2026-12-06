@@ -3273,6 +3273,7 @@ dependencies = [
  "eframe",
  "image",
  "lofty",
+ "memmap2",
  "minisign-verify",
  "notify",
  "rand",

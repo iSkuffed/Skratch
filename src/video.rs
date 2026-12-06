@@ -161,7 +161,9 @@ impl Stream {
             let _ = child.kill();
             bail!("ffmpeg gave no output");
         };
-        let (tx, frames) = mpsc::sync_channel(3);
+        // one waiting frame is enough (the reader holds the next, `ahead` another): at 1080p a frame is
+        // 8 MB, and three more waiting was 17 MB for no smoother a picture
+        let (tx, frames) = mpsc::sync_channel(1);
         let ended = Arc::new(AtomicBool::new(false));
         let done = ended.clone();
         let empty = Arc::new(AtomicBool::new(false));

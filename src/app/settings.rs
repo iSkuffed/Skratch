@@ -17,10 +17,12 @@ const NAV: f32 = 180.0;
 const CARD_WIDTH: f32 = 660.0;
 /// Room kept on the right of each row for its control.
 const CONTROL: f32 = 150.0;
-/// Space between the two columns of cards on Appearance.
+/// Space between the two columns of cards.
 const GAP: f32 = 24.0;
-/// The narrowest the second column on Appearance may be before it goes under the first.
-const SIDE_MIN: f32 = 340.0;
+/// The narrowest a column may be before the second goes under the first.
+const COLUMN_MIN: f32 = 380.0;
+/// The widest a column grows when there are two.
+const COLUMN_MAX: f32 = 720.0;
 
 /// Where a setting shows; a setting's `places` is a set of these.
 #[derive(Clone, Copy)]
@@ -87,17 +89,6 @@ impl Group {
             Self::Look => "Look",
             Self::Effects => "Effects",
             Self::Visualizer => "Visualizer",
-        }
-    }
-
-    fn page(self) -> SettingsPage {
-        match self {
-            Self::Lists | Self::Updates => SettingsPage::General,
-            Self::Lyrics | Self::Pictures => SettingsPage::Lyrics,
-            Self::Suggestions => SettingsPage::Suggestions,
-            Self::Playback => SettingsPage::Playback,
-            Self::Theme | Self::Look | Self::Effects => SettingsPage::Appearance,
-            Self::Visualizer | Self::LyricDisplay => SettingsPage::NowPlaying,
         }
     }
 }
@@ -661,9 +652,9 @@ impl Skratch {
         }
     }
 
-    /// A card for each group on `page`, with a thin line between its settings.
-    fn group_cards(&mut self, ui: &mut egui::Ui, page: SettingsPage) {
-        for group in groups(Place::Page).filter(|g| g.page() == page) {
+    /// A card for each of `list` that has something to show, with a thin line between its settings.
+    fn group_cards(&mut self, ui: &mut egui::Ui, list: &[Group]) {
+        for group in groups(Place::Page).filter(|g| list.contains(g)) {
             card(ui, group.title(), |ui| {
                 let mut rows = 0;
                 for setting in shown(Place::Page, group) {
@@ -720,9 +711,9 @@ impl Skratch {
                     // the scroll area takes on the row's left-to-right layout otherwise
                     ui.vertical(|ui| {
                         // a little air between the cards and the scrollbar
-                        // Appearance may take two columns (see `settings_page`)
-                        let most = if self.state.settings_page == SettingsPage::Appearance {
-                            2.0 * CARD_WIDTH + GAP
+                        // some pages take two columns (see `settings_page`)
+                        let most = if self.state.settings_page.columns() {
+                            2.0 * COLUMN_MAX + GAP
                         } else {
                             CARD_WIDTH
                         };
@@ -734,90 +725,126 @@ impl Skratch {
         });
     }
 
+    /// Two columns of cards when the page is wide enough for both, else one after the other.
+    fn columns(
+        &mut self,
+        ui: &mut egui::Ui,
+        left: impl FnOnce(&mut Self, &mut egui::Ui),
+        right: impl FnOnce(&mut Self, &mut egui::Ui),
+    ) {
+        let width = ui.available_width();
+        if width >= 2.0 * COLUMN_MIN + GAP {
+            let column = ((width - GAP) / 2.0).min(COLUMN_MAX);
+            ui.horizontal_top(|ui| {
+                ui.spacing_mut().item_spacing.x = GAP;
+                ui.vertical(|ui| {
+                    ui.set_width(column);
+                    left(self, ui);
+                });
+                ui.vertical(|ui| {
+                    ui.set_width(column);
+                    right(self, ui);
+                });
+            });
+        } else {
+            ui.set_max_width(width.min(CARD_WIDTH));
+            left(self, ui);
+            right(self, ui);
+        }
+    }
+
     fn settings_page(&mut self, ui: &mut egui::Ui) {
-        let page = self.state.settings_page;
-        match page {
-            SettingsPage::Appearance => {
-                // the theme's own settings take a second column when there is room for one
-                let width = ui.available_width();
-                let side = (width - CARD_WIDTH - GAP).min(CARD_WIDTH);
-                if side >= SIDE_MIN {
-                    ui.horizontal_top(|ui| {
-                        ui.spacing_mut().item_spacing.x = GAP;
-                        ui.vertical(|ui| {
-                            ui.set_width(CARD_WIDTH);
-                            self.group_cards(ui, page);
-                        });
-                        ui.vertical(|ui| {
-                            ui.set_width(side);
-                            self.theme_options_card(ui);
-                        });
-                    });
-                } else {
-                    ui.set_max_width(width.min(CARD_WIDTH));
-                    self.group_cards(ui, page);
-                    self.theme_options_card(ui);
-                }
-            }
-            _ => self.group_cards(ui, page),
-        }
-        match page {
-            SettingsPage::General => {
-                card(ui, "Setup", |ui| {
-                    row(
-                        ui,
-                        true,
-                        "Run setup again",
-                        "Opens the welcome page: music folder, mpv for playback, and the download tools. Each tool can also be fetched or updated on the Tools & downloads page.",
-                        |ui| {
-                            if ui.button("Run setup...").clicked() {
-                                self.open_setup(false);
-                            }
-                        },
-                    );
-                    if let Some(appimage) = skratch::desktop::appimage() {
-                        divider(ui);
-                        self.menu_row(ui, &appimage);
-                    }
-                });
-            }
-            SettingsPage::Library => self.library_settings(ui),
+        match self.state.settings_page {
+            SettingsPage::General => self.columns(
+                ui,
+                |this, ui| this.group_cards(ui, &[Group::Lists]),
+                |this, ui| {
+                    this.group_cards(ui, &[Group::Updates]);
+                    this.setup_card(ui);
+                },
+            ),
+            SettingsPage::Lyrics => self.columns(
+                ui,
+                |this, ui| this.group_cards(ui, &[Group::Lyrics]),
+                |this, ui| this.group_cards(ui, &[Group::Pictures]),
+            ),
+            SettingsPage::Appearance => self.columns(
+                ui,
+                |this, ui| this.group_cards(ui, &[Group::Theme, Group::Look]),
+                |this, ui| {
+                    this.theme_options_card(ui);
+                    this.group_cards(ui, &[Group::Effects]);
+                },
+            ),
+            SettingsPage::NowPlaying => self.columns(
+                ui,
+                |this, ui| this.group_cards(ui, &[Group::Visualizer]),
+                |this, ui| this.group_cards(ui, &[Group::LyricDisplay]),
+            ),
+            SettingsPage::Library => self.columns(
+                ui,
+                |this, ui| this.folders_card(ui),
+                |this, ui| this.add_folder_cards(ui),
+            ),
+            SettingsPage::Suggestions => self.group_cards(ui, &[Group::Suggestions]),
+            SettingsPage::Playback => self.group_cards(ui, &[Group::Playback]),
             SettingsPage::Tools => self.tools_settings(ui),
-            SettingsPage::About => {
-                card(ui, "Skratch", |ui| {
-                    row(
-                        ui,
-                        true,
-                        &format!("Version {}", env!("CARGO_PKG_VERSION")),
-                        "A music player for the files on your own computer.",
-                        |ui| {
-                            ui.hyperlink_to("Home page", style::HOME_URL);
-                        },
-                    );
-                    divider(ui);
-                    let data = self.data_dir.display().to_string();
-                    row(ui, true, "Skratch's own data", &data, |ui| {
-                        if ui.button("Copy path").clicked() {
-                            ui.ctx().copy_text(data.clone());
-                        }
-                    });
-                    divider(ui);
-                    let logs = skratch::crash::dir(&self.data_dir);
-                    let hint = match skratch::crash::count(&self.data_dir) {
-                        0 => "Nothing has gone wrong so far. If Skratch ever crashes, a report is saved here; attach it to a bug report.".to_owned(),
-                        1 => "1 report saved. Attach it to a bug report on GitHub.".to_owned(),
-                        n => format!("{n} reports saved. Attach the newest to a bug report on GitHub."),
-                    };
-                    row(ui, true, "Crash reports", &hint, |ui| {
-                        if ui.button("Open log folder").clicked() {
-                            let _ = std::fs::create_dir_all(&logs);
-                            style::open_external(logs.as_os_str());
-                        }
-                    });
-                });
-            }
-            _ => {}
+            SettingsPage::About => self.about_cards(ui),
         }
+    }
+
+    fn setup_card(&mut self, ui: &mut egui::Ui) {
+        card(ui, "Setup", |ui| {
+            row(
+                ui,
+                true,
+                "Run setup again",
+                "Opens the welcome page: music folder, mpv for playback, and the download tools. Each tool can also be fetched or updated on the Tools & downloads page.",
+                |ui| {
+                    if ui.button("Run setup...").clicked() {
+                        self.open_setup(false);
+                    }
+                },
+            );
+            if let Some(appimage) = skratch::desktop::appimage() {
+                divider(ui);
+                self.menu_row(ui, &appimage);
+            }
+        });
+    }
+
+    fn about_cards(&mut self, ui: &mut egui::Ui) {
+        card(ui, "Skratch", |ui| {
+            row(
+                ui,
+                true,
+                &format!("Version {}", env!("CARGO_PKG_VERSION")),
+                "A music player for the files on your own computer.",
+                |ui| {
+                    ui.hyperlink_to("Home page", style::HOME_URL);
+                },
+            );
+            divider(ui);
+            let data = self.data_dir.display().to_string();
+            row(ui, true, "Skratch's own data", &data, |ui| {
+                if ui.button("Copy path").clicked() {
+                    ui.ctx().copy_text(data.clone());
+                }
+            });
+            divider(ui);
+            let logs = skratch::crash::dir(&self.data_dir);
+            let hint = match skratch::crash::count(&self.data_dir) {
+                0 => "Nothing has gone wrong so far. If Skratch ever crashes, a report is saved here; attach it to a bug report.".to_owned(),
+                1 => "1 report saved. Attach it to a bug report on GitHub.".to_owned(),
+                n => format!("{n} reports saved. Attach the newest to a bug report on GitHub."),
+            };
+            row(ui, true, "Crash reports", &hint, |ui| {
+                if ui.button("Open log folder").clicked() {
+                    let _ = std::fs::create_dir_all(&logs);
+                    style::open_external(logs.as_os_str());
+                }
+            });
+        });
     }
 
     /// Linux AppImage only: puts Skratch in the desktop's app menu, or takes it out.
@@ -900,8 +927,8 @@ impl Skratch {
         });
     }
 
-    /// Music folders and the library, as in the sidebar but with the whole paths shown.
-    fn library_settings(&mut self, ui: &mut egui::Ui) {
+    /// Music folders, as in the sidebar but with the whole paths shown.
+    fn folders_card(&mut self, ui: &mut egui::Ui) {
         card(ui, "Music folders", |ui| {
             let mut remove = None;
             for (i, path) in self.sources.iter().enumerate() {
@@ -931,6 +958,9 @@ impl Skratch {
                 self.command(Command::Remove(path));
             }
         });
+    }
+
+    fn add_folder_cards(&mut self, ui: &mut egui::Ui) {
         card(ui, "Add a folder", |ui| {
             row(
                 ui,

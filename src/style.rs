@@ -86,6 +86,22 @@ pub fn display(size: f32) -> FontId {
 /// Japanese, Korean and Chinese. Titles in those scripts would show as empty boxes without them.
 /// One face can cover several scripts, so each is loaded once.
 fn script_fallbacks() -> Vec<egui::FontData> {
+    // found once and mapped, not read: the Japanese/Chinese face is over 30 MB, and read into memory
+    // (twice, once more inside egui) it was half of what Skratch used; mapped, only the pages of the
+    // glyphs actually drawn are ever loaded
+    static FOUND: std::sync::OnceLock<Vec<(&'static [u8], u32)>> = std::sync::OnceLock::new();
+    FOUND
+        .get_or_init(find_script_fallbacks)
+        .iter()
+        .map(|&(bytes, index)| {
+            let mut data = egui::FontData::from_static(bytes);
+            data.index = index;
+            data
+        })
+        .collect()
+}
+
+fn find_script_fallbacks() -> Vec<(&'static [u8], u32)> {
     use ab_glyph::Font;
     // the language fontconfig is asked about, a letter the face must have, and known places
     const SCRIPTS: [(&str, char, &[&str]); 3] = [
@@ -147,25 +163,32 @@ fn script_fallbacks() -> Vec<egui::FontData> {
     for (lang, letter, paths) in SCRIPTS {
         let known = paths.iter().map(|path| (path.to_string(), 0));
         for (file, index) in fc_match(lang).into_iter().chain(known) {
-            let Ok(bytes) = std::fs::read(&file) else {
+            let Some(bytes) = map_font(&file) else {
                 continue;
             };
             // a font egui cannot read would stop the app at startup, so check it first
-            let covers = ab_glyph::FontRef::try_from_slice_and_index(&bytes, index)
+            let covers = ab_glyph::FontRef::try_from_slice_and_index(bytes, index)
                 .is_ok_and(|font| font.glyph_id(letter).0 != 0);
             if covers && added.contains(&(file.clone(), index)) {
                 break;
             }
             if covers {
-                let mut data = egui::FontData::from_owned(bytes);
-                data.index = index;
-                fonts.push(data);
+                fonts.push((bytes, index));
                 added.push((file, index));
                 break;
             }
         }
     }
     fonts
+}
+
+/// The font file mapped into memory for as long as the app runs (so it is never unmapped, and a
+/// `'static` slice egui can borrow without copying).
+fn map_font(path: &str) -> Option<&'static [u8]> {
+    let file = std::fs::File::open(path).ok()?;
+    // SAFETY: a font file replaced by an update is replaced, not edited in place, so the mapping stays intact
+    let map = unsafe { memmap2::Mmap::map(&file) }.ok()?;
+    Some(Box::leak(Box::new(map)))
 }
 
 /// A bundled typeface by the name themes use for it.
