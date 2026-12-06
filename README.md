@@ -80,7 +80,7 @@ One layout rule: scroll areas use `style::scroll()`, never `egui::ScrollArea::ve
 
 ## Credits
 
-Lookups use [MusicBrainz](https://musicbrainz.org), the [Cover Art Archive](https://coverartarchive.org), iTunes, [Deezer](https://www.deezer.com), [TheAudioDB](https://www.theaudiodb.com), [LRCLIB](https://lrclib.net), NetEase Cloud Music and [Genius](https://genius.com). The artwork and words belong to their artists and these services. Downloads use [yt-dlp](https://github.com/yt-dlp/yt-dlp) and [ffmpeg](https://ffmpeg.org).
+Lookups use [MusicBrainz](https://musicbrainz.org), the [Cover Art Archive](https://coverartarchive.org), iTunes, [Deezer](https://www.deezer.com), [TheAudioDB](https://www.theaudiodb.com), [LRCLIB](https://lrclib.net), NetEase Cloud Music and [Genius](https://genius.com). The artwork and words belong to their artists and these services. Downloads use [yt-dlp](https://github.com/yt-dlp/yt-dlp), [ffmpeg](https://ffmpeg.org) and, for Spotify links, [spotDL](https://github.com/spotDL/spotify-downloader). Thanks to everyone who works on them.
 
 ## License
 
