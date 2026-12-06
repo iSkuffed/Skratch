@@ -1,7 +1,7 @@
 # Maintainer: iSkuffed <https://github.com/iSkuffed>
 # The release workflow fills in pkgver and sha256sums and pushes this to the AUR.
 pkgname=skratch
-pkgver=0.3.0
+pkgver=0.4.0
 pkgrel=1
 pkgdesc="A small, native, vinyl-themed music player and library"
 arch=('x86_64' 'aarch64')
@@ -13,7 +13,7 @@ optdepends=('yt-dlp: save songs from links'
             'ffmpeg: downloads, the picture of video files, and .mkv/.webm files')
 options=('!lto')
 source=("$pkgname-$pkgver.tar.gz::https://github.com/iSkuffed/Skratch/archive/refs/tags/v$pkgver.tar.gz")
-sha256sums=('342428c98df159b8239977cb125dbc851ff200fd2670a7c1ebe5c16ef4db49c4')
+sha256sums=('9889545d7e5304dbcef3afeaad033677736991903eae58fb29dfebb1bb98c400')
 
 prepare() {
   cd "Skratch-$pkgver"

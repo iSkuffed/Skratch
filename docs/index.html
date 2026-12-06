@@ -137,9 +137,9 @@ blur = 6.0</code></pre>
       <div><strong>Linux AppImage</strong><span>One file for any x86_64 distro. Make it executable and run it; the welcome page installs mpv for you.</span></div>
       <a class="button" data-asset="x86_64.AppImage" href="https://github.com/iSkuffed/Skratch/releases/latest">Download AppImage</a>
     </li>
-    <li data-os="linux" id="aur" hidden>
-      <div><strong>Arch Linux (AUR)</strong><span>Builds from source and brings mpv along: <code>yay -S skratch</code></span></div>
-      <a class="button" href="https://aur.archlinux.org/packages/skratch">See on the AUR</a>
+    <li data-os="linux" id="aur">
+      <div><strong>Arch Linux</strong><span id="aur-note">The AUR package is coming soon. Until then, build the package from the repo (steps below), or use the AppImage or Flatpak.</span></div>
+      <span class="button soon" id="aur-button">AUR: coming soon</span>
     </li>
     <li data-os="linux" id="flatpak" hidden>
       <div><strong>Flatpak bundle</strong><span>mpv comes inside it. Install with <code>flatpak install --user</code> and the file's name.</span></div>
@@ -151,6 +151,9 @@ blur = 6.0</code></pre>
     </li>
   </ul>
   <p class="fine">Windows may warn that the app isn't signed: choose More info, then Run anyway. Skratch updates itself after that, and checks each update's signature first. No Mac build yet.</p>
+  <h3>Arch Linux, from the repo</h3>
+<pre><code>curl -O https://raw.githubusercontent.com/iSkuffed/Skratch/main/packaging/aur/PKGBUILD
+makepkg -si</code></pre>
   <h3>Build it yourself</h3>
 <pre><code>git clone https://github.com/iSkuffed/Skratch
 cd Skratch
@@ -161,7 +164,8 @@ cargo build --release
 
 <footer>
   <p>Skratch is free software under the GNU GPL v3. Artwork and lyrics belong to their artists.</p>
-  <p><a href="https://github.com/iSkuffed/Skratch/issues">Report a problem</a></p>
+  <p>Made by <a href="https://github.com/iSkuffed">Skuffed</a> · <a href="https://github.com/iSkuffed/Skratch/issues">Report a problem</a></p>
+  <p>This page counts visits with <a href="https://www.goatcounter.com/">GoatCounter</a>: no cookies, no personal data. The app sends no statistics about you.</p>
 </footer>
 
 <script>
@@ -187,11 +191,24 @@ for (const b of document.querySelectorAll("[data-pick]")) {
   });
 }
 
-// the AUR row shows once the package exists; the Flatpak row once a release carries the bundle
+// the AUR row says "coming soon" until the package exists; the Flatpak row shows once a release carries the bundle
 fetch("https://aur.archlinux.org/rpc/v5/info?arg[]=skratch")
   .then(r => r.json())
-  .then(r => { if (r.resultcount > 0) document.getElementById("aur").hidden = false; })
+  .then(r => {
+    if (r.resultcount === 0) return;
+    document.getElementById("aur-note").innerHTML = "Builds from source and brings mpv along: <code>yay -S skratch</code>";
+    const button = document.getElementById("aur-button");
+    const link = Object.assign(document.createElement("a"), { className: "button", href: "https://aur.archlinux.org/packages/skratch", textContent: "See on the AUR" });
+    button.replaceWith(link);
+  })
   .catch(() => {});
+
+// count downloads as GoatCounter events (when the counter has loaded and isn't blocked)
+document.addEventListener("click", e => {
+  const a = e.target.closest(".files a.button, #primary");
+  if (a && window.goatcounter && goatcounter.count)
+    goatcounter.count({ path: "download/" + (a.dataset.asset || "primary"), title: a.textContent, event: true });
+});
 
 // the download links come from the newest release, so they never go stale
 const windows = /Windows/.test(navigator.userAgent);
@@ -221,5 +238,6 @@ fetch("https://api.github.com/repos/iSkuffed/Skratch/releases/latest")
   })
   .catch(() => {});
 </script>
+<script data-goatcounter="https://skuffedaf.goatcounter.com/count" async src="//gc.zgo.at/count.js"></script>
 </body>
 </html>

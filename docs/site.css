@@ -67,6 +67,8 @@ h3 { font-size: 1.45rem; margin-top: 3rem; }
   border: 1px solid var(--edge); white-space: nowrap;
 }
 .button:hover { border-color: var(--accent); }
+.button.soon { color: var(--dim); cursor: default; }
+.button.soon:hover { border-color: var(--edge); }
 .button.primary { background: var(--accent); color: var(--ink); border-color: var(--accent); }
 .button.primary:hover { filter: brightness(1.08); }
 
