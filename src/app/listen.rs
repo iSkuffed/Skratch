@@ -1,6 +1,6 @@
 //! Listening: what has been played and rated, the sleep timer, fades and gapless playback, the
-//! background lyrics jobs, the playback settings and the "Tidy up" page.
-use super::{Action, Skratch, View, shown, tidyrow, time};
+//! background lyrics jobs, the playback settings and the "Tidy Up" page.
+use super::{Action, Skratch, View, scrobble::Scrobbler, shown, tidyrow, time};
 use crate::{
     service::Command,
     state::Show,
@@ -11,7 +11,7 @@ use skratch::{
     health::{self, Problem},
     lyrics::{self, Embedded},
     model::{MetadataEdit, Track},
-    player::Loudness,
+    player::{AudioDevice, Loudness, Player},
     tagparse,
 };
 use std::{
@@ -40,7 +40,7 @@ pub enum Sleep {
     EndOfSong,
 }
 
-/// What the Tidy up page lists, worked out once per library change.
+/// What the Tidy Up page lists, worked out once per library change.
 pub struct Tidy {
     /// Songs that appear more than once, as headers and the tracks under them.
     copies: Vec<CopyRow>,
@@ -101,6 +101,12 @@ pub struct Listen {
     tidy_only: Option<Problem>,
     /// The "Clean up titles" preview, while it is open.
     titles: Option<Vec<TitleRow>>,
+    /// The outputs mpv can see; `None` until asked for, and again after Refresh.
+    devices: Option<Vec<AudioDevice>>,
+    devices_rx: Option<mpsc::Receiver<Result<Vec<AudioDevice>, String>>>,
+    /// The missing output has been reported, so the next song does not report it again.
+    device_missing: bool,
+    pub scrobble: Scrobbler,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -108,11 +114,11 @@ enum TidyTab {
     Copies,
     Tags,
     Suggestions,
-    Excluded,
+    Removed,
 }
 
-impl Default for Listen {
-    fn default() -> Self {
+impl Listen {
+    pub fn new(wake: Arc<dyn Fn() + Send + Sync>) -> Self {
         Self {
             sleep: None,
             gain: 1.0,
@@ -128,11 +134,13 @@ impl Default for Listen {
             tidy_tab: TidyTab::Copies,
             tidy_only: None,
             titles: None,
+            devices: None,
+            devices_rx: None,
+            device_missing: false,
+            scrobble: Scrobbler::new(wake),
         }
     }
-}
 
-impl Listen {
     /// A new song has started playing.
     pub fn restart(&mut self) {
         self.listened = 0.0;
@@ -181,6 +189,7 @@ impl Skratch {
             .as_secs_f64()
             .min(1.0);
         self.listen.tick_at = now;
+        self.poll_scrobble();
         if !self.loaded || self.player.is_none() {
             return;
         }
@@ -282,6 +291,9 @@ impl Skratch {
             self.tracks[i].plays += 1;
             self.tracks[i].last_played = Some(when);
         }
+        // the smart playlists and a sorted playlist go by plays
+        self.lists.clear();
+        self.song_counted(&track, self.listen.listened);
         self.command(Command::Played(track.id, when));
         if self.state.show != Show::All
             || matches!(self.state.sort, super::Sort::Recent | super::Sort::Plays)
@@ -304,6 +316,7 @@ impl Skratch {
         if let Some(track) = self.current() {
             self.duration = track.duration;
         }
+        self.song_started();
     }
 
     pub(super) fn rate(&mut self, ids: &[i64], stars: u8) {
@@ -312,6 +325,7 @@ impl Skratch {
                 self.tracks[i].rating = stars;
             }
         }
+        self.lists.clear();
         self.command(Command::Rate(ids.to_vec(), stars));
         if self.state.show == Show::Rated {
             self.rebuild();
@@ -324,7 +338,7 @@ impl Skratch {
             ui.spacing_mut().item_spacing.x = 2.0;
             for n in 1..=5_u8 {
                 let on = n <= track.rating;
-                let star = RichText::new("★").size(22.0).color(if on {
+                let star = RichText::new("★").size(style::size::TITLE).color(if on {
                     self.accent
                 } else {
                     style::cream_dim().gamma_multiply(0.45)
@@ -443,6 +457,99 @@ impl Skratch {
             && let Err(error) = player.set_loudness(self.state.loudness)
         {
             self.message(format!("Cannot change loudness: {error:#}"));
+        }
+    }
+
+    /// Where the sound goes. The list comes from a short-lived mpv, so it is there before
+    /// anything has played.
+    pub(super) fn output_picker(&mut self, ui: &mut egui::Ui) {
+        if let Some(rx) = &self.listen.devices_rx
+            && let Ok(found) = rx.try_recv()
+        {
+            self.listen.devices_rx = None;
+            match found {
+                Ok(list) => self.listen.devices = Some(list),
+                Err(error) => {
+                    self.listen.devices = Some(Vec::new());
+                    self.message(format!("Cannot list the audio outputs: {error}"));
+                }
+            }
+        }
+        if self.listen.devices.is_none() && self.listen.devices_rx.is_none() {
+            let (tx, rx) = mpsc::channel();
+            let wake = self.wake.clone();
+            std::thread::spawn(move || {
+                let _ = tx.send(
+                    Player::start(wake.clone())
+                        .and_then(|mut player| player.devices())
+                        .map_err(|error| format!("{error:#}")),
+                );
+                wake();
+            });
+            self.listen.devices_rx = Some(rx);
+        }
+        let list = self.listen.devices.clone().unwrap_or_default();
+        let chosen = self.state.output_device.clone();
+        let shown = if chosen.is_empty() || chosen == "auto" {
+            "System Default".to_owned()
+        } else {
+            device_labels(&list)
+                .into_iter()
+                .zip(&list)
+                .find(|(_, d)| d.name == chosen)
+                .map_or_else(|| format!("{chosen} (not connected)"), |(label, _)| label)
+        };
+        ui.horizontal(|ui| {
+            egui::ComboBox::from_id_salt("output-device")
+                .width(300.0)
+                .selected_text(shown)
+                .show_ui(ui, |ui| {
+                    ui.selectable_value(
+                        &mut self.state.output_device,
+                        String::new(),
+                        "System Default",
+                    );
+                    for (label, device) in device_labels(&list).into_iter().zip(&list) {
+                        if device.name != "auto" {
+                            ui.selectable_value(
+                                &mut self.state.output_device,
+                                device.name.clone(),
+                                label,
+                            );
+                        }
+                    }
+                });
+            if ui
+                .button("Refresh")
+                .on_hover_text("Look for outputs plugged in since Skratch asked")
+                .clicked()
+            {
+                self.listen.devices = None;
+            }
+        });
+        if chosen != self.state.output_device {
+            self.listen.device_missing = false;
+            self.apply_device();
+        }
+    }
+
+    /// Sends a player's sound to the chosen output. A missing one (unplugged headphones) leaves
+    /// the system default and is said once, until it is found again.
+    pub(super) fn apply_device(&mut self) {
+        let Some(player) = self.player.as_mut() else {
+            return;
+        };
+        match player.set_device(&self.state.output_device) {
+            Ok(true) => self.listen.device_missing = false,
+            Ok(false) => {
+                if !std::mem::replace(&mut self.listen.device_missing, true) {
+                    self.message(
+                        "The chosen output is not connected, so the system default is playing instead."
+                            .into(),
+                    );
+                }
+            }
+            Err(error) => self.message(format!("Cannot change the output: {error:#}")),
         }
     }
 
@@ -576,7 +683,7 @@ impl Skratch {
         self.listen.job.is_some()
     }
 
-    // ---- Tidy up ----------------------------------------------------------------------
+    // ---- Tidy Up ----------------------------------------------------------------------
 
     fn tidy_data(&self) -> Tidy {
         let groups = health::duplicates(&self.tracks);
@@ -632,13 +739,13 @@ impl Skratch {
             );
             ui.selectable_value(
                 &mut self.listen.tidy_tab,
-                TidyTab::Excluded,
-                format!("Excluded ({})", self.excluded.len()),
+                TidyTab::Removed,
+                format!("Removed ({})", self.excluded.len()),
             );
         });
         let hint = match self.listen.tidy_tab {
             TidyTab::Copies => {
-                "The same song twice. Exclude hides a file from Skratch and keeps it on the disk; Delete removes it for good."
+                "The same song twice. Remove From Library hides a file from Skratch and keeps it on the disk; Move To Trash sends it to the system trash, where you can still get it back."
             }
             TidyTab::Tags => {
                 "Songs whose tags look unfinished. Edit one, or use the buttons for all of them at once."
@@ -646,16 +753,22 @@ impl Skratch {
             TidyTab::Suggestions => {
                 "Found online for songs that lack an album, year, track number or cover. Nothing is written until you press Apply."
             }
-            TidyTab::Excluded => "Songs Skratch skips. Their files are still on the disk.",
+            TidyTab::Removed => {
+                "Songs taken out of the library. Their files are still on the disk, and scans skip them."
+            }
         };
         ui.add_space(4.0);
-        ui.label(RichText::new(hint).size(12.0).color(style::cream_dim()));
+        ui.label(
+            RichText::new(hint)
+                .size(style::size::SMALL)
+                .color(style::cream_dim()),
+        );
         ui.add_space(4.0);
         match self.listen.tidy_tab {
             TidyTab::Copies => self.copies_page(ui, &tidy),
             TidyTab::Tags => self.loose_page(ui, &tidy),
             TidyTab::Suggestions => self.suggestions_page(ui),
-            TidyTab::Excluded => self.excluded_page(ui),
+            TidyTab::Removed => self.removed_page(ui),
         }
         // the page may have changed the library; the next snapshot rebuilds this
         if self.listen.tidy.is_none() {
@@ -674,7 +787,7 @@ impl Skratch {
             .iter()
             .map(|row| match row {
                 CopyRow::Header(_) => tidyrow::HEAD,
-                CopyRow::Track(..) => tidyrow::SLIM,
+                CopyRow::Track(..) => tidyrow::COPY,
             })
             .collect();
         let total: f32 = heights.iter().sum();
@@ -695,7 +808,7 @@ impl Skratch {
                                 ui.label(
                                     RichText::new(text)
                                         .strong()
-                                        .size(14.0)
+                                        .size(style::size::BODY)
                                         .color(style::cream()),
                                 );
                             }
@@ -865,7 +978,7 @@ impl Skratch {
             .show(ctx, |ui| {
                 ui.label(
                     RichText::new("Artist and title now, and what they become. Untick a song to leave it as it is.")
-                        .size(12.5)
+                        .size(style::size::SMALL)
                         .color(style::cream_dim()),
                 );
                 ui.separator();
@@ -884,7 +997,7 @@ impl Skratch {
                 let (artist, title) = (half * 0.38, half * 0.62);
                 ui.horizontal(|ui| {
                     ui.add_space(26.0);
-                    let head = |text: &str| RichText::new(text).size(12.0).color(style::cream_dim());
+                    let head = |text: &str| RichText::new(text).size(style::size::SMALL).color(style::cream_dim());
                     cell(ui, artist, head("Artist now"));
                     cell(ui, title, head("Title now"));
                     ui.add_space(18.0);
@@ -989,15 +1102,15 @@ impl Skratch {
         self.anchor = Some(id);
     }
 
-    fn excluded_page(&mut self, ui: &mut egui::Ui) {
+    fn removed_page(&mut self, ui: &mut egui::Ui) {
         if self.excluded.is_empty() {
             ui.add_space(20.0);
-            ui.label("Nothing is excluded. Songs you exclude on the Duplicates or Unfinished tags tab are listed here, so they can be brought back.");
+            ui.label("Nothing has been removed. Songs you remove from the library on the Duplicates or Unfinished tags tab are listed here, so they can be brought back.");
             return;
         }
         let paths = self.excluded.clone();
         if ui
-            .button("Bring all back")
+            .button("Bring All Back")
             .on_hover_text("Let scans find these files again")
             .clicked()
         {
@@ -1013,7 +1126,7 @@ impl Skratch {
                         vec2(ui.available_width(), height - 4.0),
                         egui::Layout::left_to_right(egui::Align::Center),
                         |ui| {
-                            if ui.small_button("Bring back").clicked() {
+                            if ui.small_button("Bring Back").clicked() {
                                 self.command(Command::Include(vec![path.clone()]));
                             }
                             ui.add(
@@ -1030,7 +1143,7 @@ impl Skratch {
     }
 
     /// One track on the Tidy page, as a card: its cover and who it is, then what is wrong with
-    /// it (or where the copy lives), and buttons to play, edit, exclude or delete it. `others`
+    /// it (or where the copy lives), and buttons to play, edit, remove or trash it. `others`
     /// are the other copies of the same song (duplicates page), which "keep only this one"
     /// takes out.
     fn tidy_track(
@@ -1059,8 +1172,12 @@ impl Skratch {
         let no_album = note.is_some() && health::problems(&track).contains(&Problem::NoAlbum);
         tidyrow::card(
             ui,
-            tidyrow::SLIM,
-            236.0,
+            if others.is_empty() {
+                tidyrow::SLIM
+            } else {
+                tidyrow::COPY
+            },
+            286.0,
             |ui| {
                 ui.horizontal_top(|ui| {
                     if picking {
@@ -1078,14 +1195,16 @@ impl Skratch {
                             Some(note) => ui.add(
                                 egui::Label::new(
                                     RichText::new(format!("Needs: {note}"))
-                                        .size(12.0)
+                                        .size(style::size::SMALL)
                                         .color(accent),
                                 )
                                 .truncate(),
                             ),
                             None => ui.add(
                                 egui::Label::new(
-                                    RichText::new(place).size(12.0).color(style::cream_dim()),
+                                    RichText::new(place)
+                                        .size(style::size::SMALL)
+                                        .color(style::cream_dim()),
                                 )
                                 .truncate(),
                             ),
@@ -1101,44 +1220,46 @@ impl Skratch {
                     if ui.small_button("Edit").clicked() {
                         self.action = Some(Action::Edit(id));
                     }
+                    if no_album
+                        && ui
+                            .small_button("Single")
+                            .on_hover_text("Not on an album: write \"Singles\" as its album")
+                            .clicked()
+                    {
+                        self.mark_singles(&[id]);
+                    }
+                });
+                ui.horizontal(|ui| {
                     if ui
-                        .small_button("Exclude")
-                        .on_hover_text("Take it out of Skratch. The file stays on the disk and scans skip it; Excluded lists it to bring back.")
+                        .small_button("Remove From Library")
+                        .on_hover_text("Take it out of Skratch. The file stays on the disk and scans skip it; Removed lists it to bring back.")
                         .clicked()
                     {
                         self.command(Command::Exclude(vec![id]));
                     }
                     if confirm_button(
                         ui,
-                        "Delete",
-                        "This will delete the file from the disk. This CAN NOT be undone. Are you sure?",
-                        "Yes, delete",
+                        "Move To Trash",
+                        "This moves the file to the trash and takes it out of Skratch. You can still restore it from the trash. Are you sure?",
+                        "Yes, move it",
                     ) {
                         self.command(Command::Delete(vec![id]));
                     }
                 });
-                if no_album
-                    && ui
-                        .small_button("Single")
-                        .on_hover_text("Not on an album: write \"Singles\" as its album")
-                        .clicked()
-                {
-                    self.mark_singles(&[id]);
-                }
                 if !others.is_empty() {
                     ui.horizontal(|ui| {
                         if ui
-                            .small_button("Keep only this")
-                            .on_hover_text("Exclude the other copies of this song. Their files stay on the disk; Excluded brings them back.")
+                            .small_button("Keep Only This")
+                            .on_hover_text("Remove the other copies of this song from the library. Their files stay on the disk; Removed brings them back.")
                             .clicked()
                         {
                             self.command(Command::Exclude(others.to_vec()));
                         }
                         if confirm_button(
                             ui,
-                            "Delete others",
-                            "This will delete the other copies from the disk and keep this one. This CAN NOT be undone. Are you sure?",
-                            "Yes, delete them",
+                            "Move Others To Trash",
+                            "This moves the other copies to the trash and keeps this one. You can still restore them from the trash. Are you sure?",
+                            "Yes, move them",
                         ) {
                             self.command(Command::Delete(others.to_vec()));
                         }
@@ -1163,7 +1284,7 @@ pub(super) fn confirm_button(ui: &mut egui::Ui, label: &str, question: &str, yes
             ui.label(question);
             ui.horizontal(|ui| {
                 if ui
-                    .button(RichText::new(yes).color(egui::Color32::from_rgb(235, 100, 90)))
+                    .button(RichText::new(yes).color(style::danger()))
                     .clicked()
                 {
                     confirmed = true;
@@ -1175,6 +1296,24 @@ pub(super) fn confirm_button(ui: &mut egui::Ui, label: &str, question: &str, yes
             });
         });
     confirmed
+}
+
+/// What to call each output: its description, with the sound system added ("Speakers (pipewire)")
+/// where two outputs would otherwise read the same.
+fn device_labels(list: &[AudioDevice]) -> Vec<String> {
+    list.iter()
+        .map(|device| {
+            let twin = list
+                .iter()
+                .filter(|other| other.description == device.description)
+                .count()
+                > 1;
+            match device.name.split_once('/') {
+                Some((system, _)) if twin => format!("{} ({system})", device.description),
+                _ => device.description.clone(),
+            }
+        })
+        .collect()
 }
 
 fn fade_label(seconds: u8) -> String {
@@ -1198,6 +1337,29 @@ mod tests {
         assert!((fade_gain(4, 198.0, 200.0) - 0.5).abs() < 1e-9);
         // a song shorter than four fades is left alone
         assert_eq!(fade_gain(10, 1.0, 30.0), 1.0);
+    }
+
+    #[test]
+    fn outputs_with_the_same_name_say_which_sound_system_they_are_on() {
+        let device = |name: &str, description: &str| AudioDevice {
+            name: name.into(),
+            description: description.into(),
+        };
+        let list = [
+            device("auto", "Autoselect device"),
+            device("pipewire/a", "Speakers"),
+            device("pulse/a", "Speakers"),
+            device("pulse/b", "Headphones"),
+        ];
+        assert_eq!(
+            device_labels(&list),
+            [
+                "Autoselect device",
+                "Speakers (pipewire)",
+                "Speakers (pulse)",
+                "Headphones"
+            ]
+        );
     }
 
     #[test]

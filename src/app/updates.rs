@@ -118,7 +118,9 @@ impl Skratch {
                     if let Some(status) = &status {
                         ui.add(
                             egui::Label::new(
-                                RichText::new(status).size(12.5).color(style::cream_dim()),
+                                RichText::new(status)
+                                    .size(style::size::SMALL)
+                                    .color(style::cream_dim()),
                             )
                             .wrap(),
                         );

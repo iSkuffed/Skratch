@@ -393,7 +393,7 @@ impl Skratch {
                 pos2(rect.left() + 24.0, rect.bottom() - 22.0),
                 Align2::LEFT_BOTTOM,
                 super::now_line(track),
-                FontId::proportional(15.0),
+                FontId::proportional(style::size::NAME),
                 style::cream_dim().gamma_multiply(0.8),
             );
         }

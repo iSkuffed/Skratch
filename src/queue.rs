@@ -1,4 +1,4 @@
-use rand::seq::SliceRandom;
+use rand::{Rng, seq::SliceRandom};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -17,6 +17,10 @@ pub struct Queue {
     pub repeat: Repeat,
     history: Vec<usize>,
     remaining: Vec<usize>,
+    /// How many entries at the top (the end) of `remaining` were asked for with "play next";
+    /// a shuffled `enqueue` goes under them.
+    #[serde(default)]
+    pinned: usize,
 }
 
 impl Queue {
@@ -40,14 +44,83 @@ impl Queue {
             self.remember(current);
         }
         self.current = Some(index);
-        self.remaining.retain(|i| *i != index);
+        self.take(index);
         self.current_id()
     }
 
     pub fn enqueue(&mut self, id: i64) {
-        self.remaining.push(self.ids.len());
+        let below = self.remaining.len().saturating_sub(self.pinned);
+        let at = rand::rng().random_range(0..=below);
+        self.remaining.insert(at, self.ids.len());
         self.ids.push(id);
-        self.remaining.shuffle(&mut rand::rng());
+    }
+
+    /// Puts `ids`, in this order, right after the current track, shuffled or not.
+    pub fn play_next(&mut self, ids: &[i64]) {
+        let at = self.current.map_or(0, |current| current + 1);
+        let count = ids.len();
+        self.renumber(|i| if i >= at { i + count } else { i });
+        self.ids.splice(at..at, ids.iter().copied());
+        // shuffle takes from the end, so the first asked for goes last
+        self.remaining.extend((at..at + count).rev());
+        self.pinned += count;
+    }
+
+    /// Takes out the entry at `index` and says whether it was the current one. In that case
+    /// the queue has already moved on as Next would (nothing is current when nothing
+    /// follows), so the caller plays what is current now, or stops.
+    pub fn remove(&mut self, index: usize) -> bool {
+        if index >= self.ids.len() {
+            return false;
+        }
+        let was_current = self.current == Some(index);
+        if was_current && (self.advance(false).is_none() || self.current == Some(index)) {
+            self.current = None;
+        }
+        self.take(index);
+        self.history.retain(|i| *i != index);
+        self.ids.remove(index);
+        self.renumber(|i| if i > index { i - 1 } else { i });
+        was_current
+    }
+
+    /// Moves the entry at `from` so that it ends up at `to`. The current track stays current,
+    /// and what shuffle has played and still has to play does not change.
+    pub fn move_to(&mut self, from: usize, to: usize) {
+        if from >= self.ids.len() || to >= self.ids.len() || from == to {
+            return;
+        }
+        let id = self.ids.remove(from);
+        self.ids.insert(to, id);
+        self.renumber(|i| {
+            if i == from {
+                to
+            } else if from < i && i <= to {
+                i - 1
+            } else if to <= i && i < from {
+                i + 1
+            } else {
+                i
+            }
+        });
+    }
+
+    /// Follows the entries to their new places in `ids`.
+    fn renumber(&mut self, new: impl Fn(usize) -> usize) {
+        self.current = self.current.map(&new);
+        for i in self.history.iter_mut().chain(&mut self.remaining) {
+            *i = new(*i);
+        }
+    }
+
+    /// Takes `index` out of what shuffle still has to play.
+    fn take(&mut self, index: usize) {
+        if let Some(at) = self.remaining.iter().position(|i| *i == index) {
+            if at >= self.remaining.len().saturating_sub(self.pinned) {
+                self.pinned = self.pinned.saturating_sub(1);
+            }
+            self.remaining.remove(at);
+        }
     }
 
     pub fn set_shuffle(&mut self, value: bool) {
@@ -68,6 +141,7 @@ impl Queue {
             .filter(|i| Some(*i) != self.current)
             .collect();
         self.remaining.shuffle(&mut rand::rng());
+        self.pinned = 0;
     }
 
     pub fn advance(&mut self, automatic: bool) -> Option<i64> {
@@ -86,7 +160,7 @@ impl Queue {
                 }
                 self.reset_shuffle();
             }
-            self.remaining.pop().or(self.current)?
+            self.remaining.last().copied().or(self.current)?
         } else {
             let next = self.current.unwrap() + 1;
             if next < self.ids.len() {
@@ -101,6 +175,7 @@ impl Queue {
             self.remember(current);
         }
         self.current = Some(next);
+        self.take(next);
         self.current_id()
     }
 
@@ -202,5 +277,93 @@ mod tests {
         assert_eq!(q.current_id(), Some(3));
         q.retain(|_| false);
         assert_eq!(q.advance(false), None);
+    }
+
+    fn rest(mut q: Queue) -> Vec<i64> {
+        std::iter::from_fn(|| q.advance(true)).collect()
+    }
+
+    #[test]
+    fn play_next_comes_first_shuffled_or_not() {
+        let mut q = Queue::default();
+        q.start(vec![1, 2, 3], 0);
+        q.play_next(&[7, 8]);
+        assert_eq!(q.ids, [1, 7, 8, 2, 3]);
+        assert_eq!(rest(q), [7, 8, 2, 3]);
+
+        for _ in 0..50 {
+            let mut q = Queue::default();
+            q.set_shuffle(true);
+            q.start((0..10).collect(), 4);
+            q.advance(false);
+            q.play_next(&[70, 80]);
+            q.enqueue(90);
+            assert_eq!(q.peek_next(), Some(70));
+            let order = rest(q);
+            assert_eq!(order[..2], [70, 80]);
+            assert_eq!(order.len(), 11);
+        }
+
+        let mut q = Queue::default();
+        q.set_shuffle(true);
+        q.play_next(&[5, 6]);
+        assert_eq!(rest(q), [5, 6]);
+    }
+
+    #[test]
+    fn remove_and_move_keep_the_current_track_and_the_shuffle() {
+        let mut q = Queue::default();
+        q.start(vec![10, 20, 30, 40], 1);
+        q.move_to(1, 3);
+        assert_eq!(q.ids, [10, 30, 40, 20]);
+        assert_eq!(q.current_id(), Some(20));
+        q.move_to(2, 0);
+        assert_eq!(q.ids, [40, 10, 30, 20]);
+        assert_eq!(q.current_id(), Some(20));
+        assert!(!q.remove(0));
+        assert_eq!(q.current_id(), Some(20));
+        q.select(0);
+        assert!(q.remove(0));
+        assert_eq!(q.current_id(), Some(30));
+        q.select(1);
+        assert!(q.remove(1), "nothing follows the last one");
+        assert_eq!(q.current_id(), None);
+
+        let mut q = Queue::default();
+        q.set_shuffle(true);
+        q.start((0..20).collect(), 3);
+        for _ in 0..5 {
+            q.advance(false);
+        }
+        let (current, order) = (q.current_id(), rest(q.clone()));
+        for (from, to) in [(0, 19), (19, 2), (7, 8), (11, 1)] {
+            q.move_to(from, to);
+        }
+        assert_eq!(q.current_id(), current);
+        assert_eq!(rest(q.clone()), order);
+
+        let gone = order[2];
+        let index = q.ids.iter().position(|id| *id == gone).unwrap();
+        assert!(!q.remove(index));
+        let kept: Vec<i64> = order.into_iter().filter(|id| *id != gone).collect();
+        assert_eq!(rest(q.clone()), kept);
+
+        let index = q.current.unwrap();
+        assert!(q.remove(index));
+        assert_eq!(q.current_id(), Some(kept[0]));
+        assert!(q.previous().is_some_and(|id| Some(id) != current));
+    }
+
+    #[test]
+    fn the_song_lined_up_next_follows_a_drag_or_a_removal() {
+        let mut q = Queue::default();
+        q.start(vec![1, 2, 3, 4], 0);
+        assert_eq!(q.peek_next(), Some(2));
+        q.move_to(3, 1);
+        assert_eq!(q.peek_next(), Some(4));
+        q.move_to(1, 3);
+        assert_eq!(q.peek_next(), Some(2));
+        assert!(!q.remove(1));
+        assert_eq!(q.peek_next(), Some(3));
     }
 }

@@ -30,6 +30,32 @@ pub struct Track {
     /// When that was decided, in seconds since the Unix epoch.
     #[serde(default)]
     pub suggest_at: Option<i64>,
+    /// When the library first saw the file, in seconds since the Unix epoch.
+    #[serde(default)]
+    pub added_at: i64,
+}
+
+impl Track {
+    /// Whether every word of `query` (lowercase) is somewhere in the title, artist, album,
+    /// album artist, genre or file path, each word in any of them.
+    pub fn matches(&self, query: &str) -> bool {
+        let mut words = query.split_whitespace().peekable();
+        if words.peek().is_none() {
+            return true;
+        }
+        let text = [
+            &self.title,
+            &self.artist,
+            &self.album,
+            &self.album_artist,
+            &self.genre,
+            // words never contain a line break, so none can match across two fields
+            &*self.path.to_string_lossy(),
+        ]
+        .join("\n")
+        .to_lowercase();
+        words.all(|word| text.contains(word))
+    }
 }
 
 /// `Track::suggest`: nothing was found online (asked again after a while).
@@ -70,6 +96,28 @@ impl From<&Track> for MetadataEdit {
                 .unwrap_or_default()
                 .to_string_lossy()
                 .into_owned(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_word_may_match_a_different_field() {
+        let track = Track {
+            title: "Night Drive".into(),
+            artist: "The Lamps".into(),
+            album: "Road".into(),
+            path: "/music/demo/07.flac".into(),
+            ..Track::default()
+        };
+        for query in ["", "  ", "lamps night", "road  drive flac", "demo/07 the"] {
+            assert!(track.matches(query), "{query:?}");
+        }
+        for query in ["lamps missing", "drivethe"] {
+            assert!(!track.matches(query), "{query:?}");
         }
     }
 }

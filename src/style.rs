@@ -47,6 +47,29 @@ pub fn cream_dim() -> Color32 {
 pub fn accent() -> Color32 {
     theme().colors.accent.0
 }
+/// For deleting things and for errors.
+pub fn danger() -> Color32 {
+    theme().colors.danger.0
+}
+
+/// Text sizes, smallest first.
+pub mod size {
+    /// Small capital headings and badges.
+    pub const CAPTION: f32 = 11.0;
+    /// Hints and secondary lines.
+    pub const SMALL: f32 = 12.5;
+    /// The side columns of a track row, and the title bar's song.
+    pub const DETAIL: f32 = 13.0;
+    pub const BODY: f32 = 14.0;
+    /// Names of songs, albums and settings.
+    pub const NAME: f32 = 15.0;
+    /// Sidebar entries and step titles.
+    pub const LARGE: f32 = 16.0;
+    pub const SUBHEAD: f32 = 18.0;
+    pub const TITLE: f32 = 22.0;
+    /// The setup page's welcome.
+    pub const HERO: f32 = 26.0;
+}
 
 /// Opens a link or a folder the desktop's own way: the default browser or file manager.
 pub fn open_external(target: &std::ffi::OsStr) {
@@ -376,6 +399,7 @@ pub fn apply(ctx: &Context, accent: Color32, panel: Color32) {
     v.extreme_bg_color = c.field.0;
     v.faint_bg_color = c.title_bar.0;
     v.hyperlink_color = accent;
+    v.error_fg_color = c.danger.0;
     v.selection.bg_fill = accent.gamma_multiply(0.45);
     v.selection.stroke = stroke(1.0, c.text.0);
     let w = &mut v.widgets;
@@ -834,7 +858,7 @@ pub fn groove_seek(
                 stroke(1.0, Color32::from_white_alpha(120)),
             );
             let text = crate::app::time(f64::from(h) * duration);
-            let label = p.layout_no_wrap(text, FontId::proportional(12.0), cream());
+            let label = p.layout_no_wrap(text, FontId::proportional(size::SMALL), cream());
             let size = label.size() + Vec2::new(12.0, 6.0);
             let lx = hx.clamp(rect.left() + size.x / 2.0, rect.right() - size.x / 2.0);
             let tag = Rect::from_center_size(Pos2::new(lx, rect.top() - size.y / 2.0 - 2.0), size);
@@ -920,11 +944,14 @@ fn wordmark(p: &Painter, left_center: Pos2, accent: Color32, scratch: Option<f32
 }
 
 /// The window's own title bar: drag to move, double-click to maximise, the three window
-/// buttons and a gear for the Settings page. Returns whether the gear was clicked.
+/// buttons, a gear for the Settings page and a button for the mini player. Returns whether the
+/// gear and whether the mini player button were clicked.
 ///
 /// `scratch` is how far (0 to 1) the logo's scratch show has got, if one is running;
 /// `settings_open` lights the gear while the Settings page is showing; `buttons_right` puts the
-/// window buttons on the right whatever side the theme gives them.
+/// window buttons on the right whatever side the theme gives them; `tips` are the gear's and the
+/// mini player button's tooltips.
+#[allow(clippy::too_many_arguments)]
 pub fn title_bar(
     ui: &mut Ui,
     logo: &egui::TextureHandle,
@@ -933,7 +960,8 @@ pub fn title_bar(
     scratch: Option<f32>,
     settings_open: bool,
     buttons_right: bool,
-) -> bool {
+    (settings_tip, mini_tip): (&str, &str),
+) -> (bool, bool) {
     let ctx = ui.ctx().clone();
     let rect = ui.max_rect();
     let maximized = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
@@ -983,7 +1011,7 @@ pub fn title_bar(
             rect.center(),
             Align2::CENTER_CENTER,
             now,
-            FontId::proportional(13.0),
+            FontId::proportional(size::DETAIL),
             cream_dim(),
         );
     }
@@ -1007,7 +1035,38 @@ pub fn title_bar(
         p.circle_filled(c, 14.0, raised());
     }
     gear(&p, c, 7.5, if settings_open { accent } else { cream() });
-    response.on_hover_text("Settings").clicked()
+    // the mini player's button sits just inside the gear
+    let m = Pos2::new(c.x - 30.0, c.y);
+    let mini = ui
+        .interact(
+            Rect::from_center_size(m, Vec2::splat(28.0)),
+            ui.id().with("mini"),
+            Sense::click(),
+        )
+        .on_hover_cursor(CursorIcon::PointingHand);
+    if mini.hovered() {
+        p.circle_filled(m, 14.0, raised());
+    }
+    mini_glyph(&p, m, cream());
+    (
+        response.on_hover_text(settings_tip).clicked(),
+        mini.on_hover_text(mini_tip).clicked(),
+    )
+}
+
+/// A small window with a smaller one in its corner: the mini player's mark.
+pub fn mini_glyph(p: &Painter, c: Pos2, colour: Color32) {
+    p.rect_stroke(
+        Rect::from_center_size(c, Vec2::new(15.0, 11.0)),
+        2.0,
+        stroke(1.4, colour),
+        egui::StrokeKind::Middle,
+    );
+    p.rect_filled(
+        Rect::from_min_max(c + Vec2::new(0.5, 0.0), c + Vec2::new(5.5, 3.5)),
+        1.0,
+        colour,
+    );
 }
 
 /// Close, maximise and minimise, as plain line icons or as the red, yellow and green dots.
@@ -1151,7 +1210,7 @@ const RELEASE: &str = "release_after_compositor_grab";
 
 /// Starts a window-manager drag or resize. The compositor then owns the pointer and swallows
 /// the button release, which would leave egui believing the button is still held.
-fn hand_to_compositor(ctx: &Context, command: ViewportCommand) {
+pub fn hand_to_compositor(ctx: &Context, command: ViewportCommand) {
     ctx.send_viewport_cmd(command);
     ctx.data_mut(|d| d.insert_temp(egui::Id::new(RELEASE), true));
     ctx.request_repaint();
@@ -1434,9 +1493,11 @@ pub fn search_field(
     let mut right = bar.right() - 12.0;
     let mut chip_clicked = false;
     if let Some((label, hover)) = chip {
-        let galley =
-            ui.painter()
-                .layout_no_wrap(label.into(), egui::FontId::proportional(12.0), cream());
+        let galley = ui.painter().layout_no_wrap(
+            label.into(),
+            egui::FontId::proportional(size::SMALL),
+            cream(),
+        );
         let width = galley.size().x + 16.0;
         let rect = Rect::from_min_size(
             pos2(right - width, bar.center().y - 10.0),

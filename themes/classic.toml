@@ -1,7 +1,7 @@
 # Skratch Classic: warm near-black, cream text, an accent that follows the playing cover.
 #
 # This file is also the manual for theme files. To make your own, pick "Copy this theme to
-# edit" under Look in the sidebar (or put any *.toml in the themes folder) and change what you
+# edit" under Settings, Appearance, (or put any *.toml in the themes folder) and change what you
 # like. Every key is optional: whatever a theme leaves out comes from this file. Skratch
 # watches the themes folder, so saving the file restyles the window straight away; a mistake
 # keeps the last good look and shows the line it is on.
@@ -34,6 +34,7 @@ text_hover = "#ffffff"     # text on a button under the pointer
 accent = "#f0964e"         # links, the seek bar, the play button
 follow_cover = true        # the accent takes the playing cover's colour instead
 close_hover = "#be4238"    # the close button under the pointer
+danger = "#eb645a"         # delete buttons and error messages
 
 [shape]
 # Corner radii in points.

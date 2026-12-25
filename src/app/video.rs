@@ -354,7 +354,7 @@ impl Skratch {
                 rect.center(),
                 Align2::CENTER_CENTER,
                 text,
-                FontId::proportional(14.0),
+                FontId::proportional(style::size::BODY),
                 style::cream_dim(),
             );
         }

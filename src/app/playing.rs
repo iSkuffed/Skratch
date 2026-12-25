@@ -1,7 +1,9 @@
-//! The "Now playing" page: a big spinning record next to a panel the user can switch
+//! The "Now Playing" page: a big spinning record next to a panel the user can switch
 //! between the track details, the queue and the whole library.
 use super::{
-    Action, Skratch, lyricview, matches_query,
+    Action, Skratch,
+    list::Kind,
+    lyricview,
     settings::{Group, Place},
     shown,
 };
@@ -154,7 +156,7 @@ impl Reveal {
     }
 
     /// Draws `add` as visible as this gives something that starts at the cursor.
-    fn show<R>(self, ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    pub(super) fn show<R>(self, ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
         if self.done() {
             return add(ui);
         }
@@ -253,7 +255,7 @@ fn drawer_title(ui: &mut egui::Ui, group: Group) {
     ui.vertical_centered(|ui| {
         ui.label(
             RichText::new(group.title().to_uppercase())
-                .size(15.0)
+                .size(style::size::NAME)
                 .strong()
                 .color(style::cream()),
         );
@@ -588,11 +590,14 @@ impl Skratch {
             if choice.has_flyout() {
                 label.push_str(" ›");
             }
-            let mut text = RichText::new(label).size(12.0).strong().color(if active {
-                style::cream()
-            } else {
-                style::cream_dim()
-            });
+            let mut text = RichText::new(label)
+                .size(style::size::SMALL)
+                .strong()
+                .color(if active {
+                    style::cream()
+                } else {
+                    style::cream_dim()
+                });
             if active {
                 text = text.underline();
             }
@@ -631,7 +636,10 @@ impl Skratch {
                     chosen = chosen.or(picked);
                     if let Some(pill) = actions {
                         let ids = self.selected_ids();
-                        egui::Popup::menu(&pill).show(|ui| self.track_actions(ui, &ids, true));
+                        egui::Popup::menu(&pill).show(|ui| {
+                            let menu = self.menu_for(&ids);
+                            self.track_actions(ui, &ids, menu)
+                        });
                     }
                 }
             }
@@ -673,7 +681,7 @@ impl Skratch {
         const PAD: f32 = 6.0;
         const GAP: f32 = 2.0;
         let items = self.quick_items(which, track);
-        let font = egui::FontId::proportional(12.0);
+        let font = egui::FontId::proportional(style::size::SMALL);
         let galleys: Vec<_> = items
             .iter()
             .map(|(_, text, _)| {
@@ -1090,7 +1098,7 @@ impl Skratch {
         reveal.show(ui, |ui| {
             ui.label(
                 RichText::new(shown(&track.artist, "Unknown artist"))
-                    .size(22.0)
+                    .size(style::size::TITLE)
                     .color(self.accent),
             )
         });
@@ -1106,7 +1114,11 @@ impl Skratch {
         if !album.is_empty() {
             ui.add_space(6.0);
             reveal.show(ui, |ui| {
-                ui.label(RichText::new(album).size(16.0).color(style::cream_dim()))
+                ui.label(
+                    RichText::new(album)
+                        .size(style::size::LARGE)
+                        .color(style::cream_dim()),
+                )
             });
         }
         ui.add_space(10.0);
@@ -1210,7 +1222,7 @@ impl Skratch {
         if online.allowed && !self.lyrics.notes.is_empty() {
             egui::CollapsingHeader::new(
                 RichText::new("What each source said")
-                    .size(12.0)
+                    .size(style::size::SMALL)
                     .color(style::cream_dim()),
             )
             .id_salt("lyric-notes")
@@ -1218,7 +1230,7 @@ impl Skratch {
                 for (source, said) in &self.lyrics.notes {
                     ui.label(
                         RichText::new(format!("{source}: {said}"))
-                            .size(12.0)
+                            .size(style::size::SMALL)
                             .color(style::cream_dim()),
                     );
                 }
@@ -1508,7 +1520,11 @@ impl Skratch {
             };
             self.lyrics.marks = Some(lyricview::rhyme_marks(&texts));
         }
-        let dim = |text: String| RichText::new(text).size(18.0).color(style::cream_dim());
+        let dim = |text: String| {
+            RichText::new(text)
+                .size(style::size::SUBHEAD)
+                .color(style::cream_dim())
+        };
         // in white, the part of the sung line still to come is a dimmed white
         let sung = self.lyric_colour();
         let unsung = if style::theme().lyrics.current == crate::theme::Tint::Accent {
@@ -1656,7 +1672,7 @@ impl Skratch {
             reveal.show(ui, |ui| {
                 ui.with_layout(egui::Layout::right_to_left(Align::Min), |ui| {
                     let text = RichText::new(format!("from {}", origin.label()))
-                        .size(11.0)
+                        .size(style::size::CAPTION)
                         .color(style::cream_dim());
                     // a service's name is a link to its page for this song
                     match self
@@ -1697,7 +1713,7 @@ impl Skratch {
         let reveal = self.reveal;
         // Library search stays within what is playing when that is an album or playlist
         let scoped = !up_next && matches!(self.state.source, Source::Tracks(_));
-        let chip = scoped.then_some(("All tracks", "Search the whole library instead"));
+        let chip = scoped.then_some(("All Tracks", "Search the whole library instead"));
         let id = egui::Id::new(super::SEARCH_ID);
         let (typed, widen) =
             style::search_field(ui, &mut self.search, id, "Search", chip, self.accent);
@@ -1707,41 +1723,34 @@ impl Skratch {
         if typed.changed() {
             self.rebuild();
         }
-        ui.add_space(6.0);
-        // (track index, position in the queue, position among the visible tracks)
-        let rows: Vec<(usize, Option<usize>, usize)> = if up_next {
-            let query = self.search.to_lowercase();
-            self.state
-                .queue
-                .ids
-                .iter()
-                .enumerate()
-                .filter_map(|(q, id)| self.row_of(*id).map(|i| (i, Some(q), 0)))
-                .filter(|(i, ..)| matches_query(self.row_track(*i), &query))
-                .collect()
-        } else {
-            match &self.state.source {
-                Source::Library => self
-                    .filtered
-                    .iter()
-                    .enumerate()
-                    .map(|(r, i)| (*i, None, r))
-                    .collect(),
-                Source::Tracks(ids) => {
-                    let matching: std::collections::HashSet<usize> =
-                        self.filtered.iter().copied().collect();
-                    ids.iter()
-                        .filter_map(|id| self.by_id.get(id))
-                        .filter(|i| matching.contains(i))
-                        .enumerate()
-                        .map(|(r, i)| (*i, None, r))
-                        .collect()
-                }
-            }
+        let kind = match (up_next, &self.state.source) {
+            (true, _) => Kind::Queue,
+            (false, Source::Tracks(_)) => Kind::Scoped,
+            (false, Source::Library) => Kind::Library,
         };
-        self.list_ids = rows.iter().map(|(i, ..)| self.row_track(*i).id).collect();
-        if rows.is_empty() {
-            let nothing = match (!self.search.is_empty(), up_next) {
+        ui.add_space(6.0);
+        if kind == Kind::Library {
+            self.sort_filter(ui, kind, false);
+        }
+        let ids = self.list_ids(kind).to_vec();
+        ui.horizontal(|ui| {
+            let n = ids.len();
+            ui.label(format!("{n} track{}", if n == 1 { "" } else { "s" }));
+            if !up_next
+                && ui
+                    .add_enabled(n > 0, egui::Button::new("Play All"))
+                    .clicked()
+            {
+                self.action = Some(Action::StartList(kind, 0));
+            }
+        });
+        self.list_ids = ids.clone();
+        let empty = ids.is_empty();
+        let current = self.state.queue.current_id();
+        let at = ids.iter().position(|id| Some(*id) == current);
+        self.visible = ids;
+        if empty {
+            let nothing = match (self.narrowed(kind), up_next) {
                 (true, _) => "Nothing matches.",
                 (false, true) => "The queue is empty.",
                 (false, false) => "No tracks yet.",
@@ -1749,7 +1758,6 @@ impl Skratch {
             ui.add_space(8.0);
             ui.label(RichText::new(nothing).color(style::cream_dim()));
         }
-        let current = self.state.queue.current_id();
         let now = ui.input(|i| i.time);
         let bounds = ui.available_rect_before_wrap();
         let browsing = ui.rect_contains_pointer(bounds);
@@ -1762,21 +1770,13 @@ impl Skratch {
             // was just opened, which always scrolls.
             let stay = self.listed.is_some() && (browsing || now < self.list_hold);
             self.listed = current;
-            let at = rows
-                .iter()
-                .position(|(i, ..)| Some(self.row_track(*i).id) == current);
             if let (false, Some(at)) = (stay, at) {
                 let stride = 40.0 + ui.spacing().item_spacing.y;
                 let centred = at as f32 * stride + stride / 2.0 - bounds.height() / 2.0;
                 area = area.vertical_scroll_offset(centred.max(0.0));
             }
         }
-        area.show_rows(ui, 40.0, rows.len(), |ui, range| {
-            for r in range {
-                let (index, queue, context) = rows[r];
-                reveal.show(ui, |ui| self.track_row(ui, index, queue, context));
-            }
-        });
+        self.list_rows(ui, kind, area, Some(reveal));
         if browsing && ui.input(|i| i.pointer.any_click()) {
             self.list_hold = now + 1.0;
         }

@@ -33,6 +33,7 @@ text_hover = "#ffffff"
 accent = "#0a84ff"         # the system blue, for covers with no colour to follow
 follow_cover = true
 close_hover = "#ff5f57"
+danger = "#ff6961"
 
 [shape]
 window_radius = 22

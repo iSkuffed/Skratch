@@ -1,8 +1,8 @@
 //! Every setting, in one list, and the Settings page. The list says where each setting shows:
 //! the page (every setting, sorted into categories, with what each one does written beneath
-//! it), the sidebar and the Now playing drawer (short forms with the hint on hover), and the
-//! full-screen visualizer's menu.
-use super::Skratch;
+//! it), the Now Playing drawer (short forms with the hint on hover), and the full-screen
+//! visualizer's menu.
+use super::{Skratch, keys};
 use crate::{
     service::Command,
     state::{LyricSide, RhymeShow, SavedState, SettingsPage},
@@ -28,31 +28,29 @@ const COLUMN_MAX: f32 = 720.0;
 #[derive(Clone, Copy)]
 #[repr(u8)]
 pub(super) enum Place {
-    /// The sidebar's SETTINGS section: a checkbox with the hint on hover.
-    Sidebar = 1,
     /// The Settings page: a row with the hint written out.
     Page = 2,
-    /// The drawer on Now playing.
+    /// The drawer on Now Playing.
     Drawer = 4,
     /// The full-screen visualizer's menu.
     Full = 8,
 }
 
-const SIDEBAR: u8 = Place::Sidebar as u8;
 const PAGE: u8 = Place::Page as u8;
 const DRAWER: u8 = Place::Drawer as u8;
 const FULL: u8 = Place::Full as u8;
 
-/// Settings that belong together: a card on the page, a collapsing header in the sidebar and a
-/// section in the drawer.
+/// Settings that belong together: a card on the page and a section in the drawer.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Group {
     Lists,
+    Shortcuts,
     Updates,
     Lyrics,
     Pictures,
     Suggestions,
     Playback,
+    ListenBrainz,
     Theme,
     Look,
     Effects,
@@ -61,14 +59,16 @@ pub(super) enum Group {
 }
 
 impl Group {
-    /// In the order the sidebar and the page show them.
-    const ALL: [Self; 11] = [
+    /// In the order the page shows them.
+    const ALL: [Self; 13] = [
         Self::Lists,
+        Self::Shortcuts,
         Self::Updates,
         Self::Lyrics,
         Self::Pictures,
         Self::Suggestions,
         Self::Playback,
+        Self::ListenBrainz,
         Self::Theme,
         Self::Look,
         Self::Effects,
@@ -79,12 +79,14 @@ impl Group {
     pub(super) fn title(self) -> &'static str {
         match self {
             Self::Lists => "Library lists",
+            Self::Shortcuts => "Shortcuts",
             Self::Updates => "Updates",
             // the finding and the showing of lyrics are on different pages, so both can say it
             Self::Lyrics | Self::LyricDisplay => "Lyrics",
             Self::Pictures => "Pictures",
             Self::Suggestions => "Suggested fixes",
             Self::Playback => "Playback",
+            Self::ListenBrainz => "ListenBrainz",
             Self::Theme => "Theme",
             Self::Look => "Look",
             Self::Effects => "Effects",
@@ -112,7 +114,7 @@ pub(super) enum Kind {
 pub(super) enum Fit {
     /// One small widget, beside the label everywhere.
     Beside,
-    /// A row of choices: beside the label in the sidebar and drawer, under the hint on the page.
+    /// A row of choices: beside the label in the drawer, under the hint on the page.
     Row,
     /// Widgets one under another, under the label everywhere.
     Stack,
@@ -181,9 +183,25 @@ static SETTINGS: &[Setting] = &[
         "Double-click to play",
         "Off: a single click starts a track.",
         Group::Lists,
-        SIDEBAR | PAGE,
+        PAGE,
         |s| s.double_click,
         |s, on| s.double_click = on,
+    ),
+    switch(
+        "Smart playlists",
+        "Recently Added, Most Played, Top Rated and Never Played are listed under Playlists. Skratch keeps them up to date; you cannot change their songs.",
+        Group::Lists,
+        PAGE,
+        |s| !s.smart_off,
+        |s, on| s.smart_off = !on,
+    ),
+    switch(
+        "Keyboard shortcuts",
+        "The keys listed below. Off: none of them does anything, and Skratch leaves those keys alone.",
+        Group::Shortcuts,
+        PAGE,
+        |s| !s.shortcuts_off,
+        |s, on| s.shortcuts_off = !on,
     ),
     switch(
         "Check for updates on start",
@@ -198,7 +216,7 @@ static SETTINGS: &[Setting] = &[
         "Look up lyrics online",
         "Missing lyrics are fetched from lrclib.net, which is sent the artist, title, album and length.",
         Group::Lyrics,
-        SIDEBAR | PAGE,
+        PAGE,
         |s| s.lyrics_online,
         |s, on| s.lyrics_online = on,
     ),
@@ -206,7 +224,7 @@ static SETTINGS: &[Setting] = &[
         "Also try NetEase Cloud Music",
         "When lrclib.net has nothing or is down, music.163.com is asked with the artist, title and length.",
         Group::Lyrics,
-        SIDEBAR | PAGE,
+        PAGE,
         |s| !s.lyrics_no_fallback,
         |s, on| s.lyrics_no_fallback = !on,
     )
@@ -215,7 +233,7 @@ static SETTINGS: &[Setting] = &[
         "Also try Genius (plain text)",
         "Last, when the others have nothing: genius.com is asked with the artist and title and its song page is read for the words. Plain lyrics only, no timing. Genius's terms do not allow automated use, so this is off until you switch it on.",
         Group::Lyrics,
-        SIDEBAR | PAGE,
+        PAGE,
         |s| s.lyrics_genius,
         |s, on| s.lyrics_genius = on,
     )
@@ -224,7 +242,7 @@ static SETTINGS: &[Setting] = &[
         "Save lyrics into song files",
         "Once a song has been played through, and when you look lyrics up for many songs, the lyrics Skratch holds for it are also written into the audio file's own tags. This changes your files, so it is off until you switch it on.",
         Group::Lyrics,
-        SIDEBAR | PAGE,
+        PAGE,
         |s| s.lyrics_embed,
         |s, on| s.lyrics_embed = on,
     ),
@@ -232,7 +250,7 @@ static SETTINGS: &[Setting] = &[
         "Also look for covers on Genius",
         "Cover searches (the Find cover online window and suggested covers) also ask genius.com for album covers, with the artist and album. Genius's terms do not allow automated use, so this is off until you switch it on. Covers from it are labelled Genius.",
         Group::Pictures,
-        SIDEBAR | PAGE,
+        PAGE,
         |s| s.cover_genius,
         |s, on| s.cover_genius = on,
     ),
@@ -240,15 +258,15 @@ static SETTINGS: &[Setting] = &[
         "Artist photos on the Artists page",
         "Each artist's name is sent to Deezer, which answers with a picture; the pictures are kept in Skratch's own data and never touch your music folders. Off until you switch it on.",
         Group::Pictures,
-        SIDEBAR | PAGE,
+        PAGE,
         |s| s.artist_photos,
         |s, on| s.artist_photos = on,
     ),
     switch(
         "Suggest fixes for songs",
-        "Songs missing an album, year, track number or cover are looked up on MusicBrainz, iTunes and the Cover Art Archive, which are sent the artist, title and length. A card on Now playing offers what turns up; nothing changes until you press Apply, and then the tags and cover are written into the song's file.",
+        "Songs missing an album, year, track number or cover are looked up on MusicBrainz, iTunes and the Cover Art Archive, which are sent the artist, title and length. A card on Now Playing offers what turns up; nothing changes until you press Apply, and then the tags and cover are written into the song's file.",
         Group::Suggestions,
-        SIDEBAR | PAGE,
+        PAGE,
         |s| !s.suggest_off,
         |s, on| s.suggest_off = !on,
     ),
@@ -256,7 +274,7 @@ static SETTINGS: &[Setting] = &[
         "Also check other songs in the background",
         "One song at a time, the one lined up next first, so the card is ready when it starts. {looked_up} looked up so far this time.",
         Group::Suggestions,
-        SIDEBAR | PAGE,
+        PAGE,
         |s| !s.suggest_sweep_off,
         |s, on| s.suggest_sweep_off = !on,
     )
@@ -265,7 +283,7 @@ static SETTINGS: &[Setting] = &[
         "Gapless playback",
         "The next song is lined up ahead of time so albums play without a pause between tracks.",
         Group::Playback,
-        SIDEBAR | PAGE,
+        PAGE,
         |s| !s.gapless_off,
         |s, on| s.gapless_off = !on,
     ),
@@ -273,7 +291,7 @@ static SETTINGS: &[Setting] = &[
         "Dropped songs",
         "What happens to songs dropped on the window or opened with Skratch: play now, or go to the end of the queue.",
         Group::Playback,
-        SIDEBAR | PAGE,
+        PAGE,
         Skratch::drop_picker,
         Fit::Beside,
     ),
@@ -281,7 +299,7 @@ static SETTINGS: &[Setting] = &[
         "Fade between songs",
         "Each song fades out at its end and the next fades in. It dips and returns rather than overlapping two songs.",
         Group::Playback,
-        SIDEBAR | PAGE,
+        PAGE,
         Skratch::fade_picker,
         Fit::Beside,
     ),
@@ -289,15 +307,56 @@ static SETTINGS: &[Setting] = &[
         "Even out loudness",
         "{loudness}",
         Group::Playback,
-        SIDEBAR | PAGE,
+        PAGE,
         Skratch::loudness_picker,
         Fit::Beside,
     ),
     control(
+        "Play through",
+        "Where the sound goes. A device that is not connected falls back to the system default, and Skratch says so.",
+        Group::Playback,
+        PAGE,
+        Skratch::output_picker,
+        Fit::Stack,
+    ),
+    switch(
+        "Keep the mini player on top",
+        "The mini player stays above other windows. This works on X11, Windows and KDE; other Wayland desktops do not allow it.",
+        Group::Playback,
+        PAGE,
+        |s| s.mini_on_top,
+        |s, on| s.mini_on_top = on,
+    ),
+    switch(
+        "Send listens to ListenBrainz",
+        "Each song you start shows as playing now, and each song that counts as played (half of it, or four minutes) is sent as a listen, with its artist, title, album and length. Songs opened from outside the library are never sent.",
+        Group::ListenBrainz,
+        PAGE,
+        |s| s.listenbrainz,
+        |s, on| s.listenbrainz = on,
+    ),
+    control(
+        "ListenBrainz token",
+        "Your user token. It is kept in Skratch's settings file and only ever sent to ListenBrainz.",
+        Group::ListenBrainz,
+        PAGE,
+        |app, ui| {
+            ui.add(
+                egui::TextEdit::singleline(&mut app.state.listenbrainz_token)
+                    .password(true)
+                    .desired_width(300.0)
+                    .hint_text("Paste the token here"),
+            );
+            ui.hyperlink_to("Get a token at listenbrainz.org/settings", "https://listenbrainz.org/settings/");
+        },
+        Fit::Stack,
+    )
+    .only_if(|s| s.listenbrainz),
+    control(
         "Theme",
         "How Skratch looks. Theme files put in the themes folder join the list.",
         Group::Theme,
-        SIDEBAR | PAGE,
+        PAGE,
         Skratch::theme_picker,
         Fit::Stack,
     ),
@@ -305,7 +364,7 @@ static SETTINGS: &[Setting] = &[
         "Tint with the cover",
         "Panels and the page background take a little of the playing cover's colour.",
         Group::Look,
-        SIDEBAR | PAGE,
+        PAGE,
         |s| s.look.mood,
         |s, on| s.look.mood = on,
     ),
@@ -313,7 +372,7 @@ static SETTINGS: &[Setting] = &[
         "Shadows and edges",
         "Soft shadows under covers and a light edge on the player bar.",
         Group::Look,
-        SIDEBAR | PAGE,
+        PAGE,
         |s| s.look.depth,
         |s, on| s.look.depth = on,
     ),
@@ -321,7 +380,7 @@ static SETTINGS: &[Setting] = &[
         "Film grain",
         "A faint noise over everything; it hides banding in dark gradients.",
         Group::Look,
-        SIDEBAR | PAGE,
+        PAGE,
         |s| s.look.grain,
         |s, on| s.look.grain = on,
     ),
@@ -329,7 +388,7 @@ static SETTINGS: &[Setting] = &[
         "Theme fonts",
         "The theme's typefaces (DM Sans and DM Serif in Skratch Classic). Off: egui's default typeface.",
         Group::Look,
-        SIDEBAR | PAGE,
+        PAGE,
         |s| s.look.fonts,
         |s, on| s.look.fonts = on,
     ),
@@ -337,7 +396,7 @@ static SETTINGS: &[Setting] = &[
         "Window buttons on the right",
         "Close, maximise and minimise sit at the right end of the title bar, even in themes that put them on the left.",
         Group::Look,
-        SIDEBAR | PAGE,
+        PAGE,
         |s| s.look.buttons_right,
         |s, on| s.look.buttons_right = on,
     ),
@@ -345,7 +404,7 @@ static SETTINGS: &[Setting] = &[
         "Animations",
         "Master switch for everything below.",
         Group::Effects,
-        SIDEBAR | PAGE,
+        PAGE,
         |s| s.effects.animations,
         |s, on| s.effects.animations = on,
     ),
@@ -353,7 +412,7 @@ static SETTINGS: &[Setting] = &[
         "Moving tonearm",
         "It drops with a bounce, creeps inward as the song plays and lifts while you seek.",
         Group::Effects,
-        SIDEBAR | PAGE,
+        PAGE,
         |s| s.effects.needle,
         |s, on| s.effects.needle = on,
     )
@@ -362,7 +421,7 @@ static SETTINGS: &[Setting] = &[
         "Scratch the record",
         "Dragging the seek bar turns the record.",
         Group::Effects,
-        SIDEBAR | PAGE,
+        PAGE,
         |s| s.effects.scratch,
         |s, on| s.effects.scratch = on,
     )
@@ -371,25 +430,25 @@ static SETTINGS: &[Setting] = &[
         "Lively seek bar",
         "Playhead glow, bars that follow the bass, and the time under the pointer.",
         Group::Effects,
-        SIDEBAR | PAGE,
+        PAGE,
         |s| s.effects.seek_life,
         |s, on| s.effects.seek_life = on,
     )
     .only_if(|s| s.effects.animations),
     switch(
         "Transitions",
-        "Pages and the Now playing views fade in, cards rise in, covers crossfade and play/pause morphs.",
+        "Pages and the Now Playing views fade in, cards rise in, covers crossfade and play/pause morphs.",
         Group::Effects,
-        SIDEBAR | PAGE,
+        PAGE,
         |s| s.effects.transitions,
         |s, on| s.effects.transitions = on,
     )
     .only_if(|s| s.effects.animations),
     switch(
         "Halo around the record",
-        "A soft glow in the song's colour around the record or cover on Now playing, swelling with the bass.",
+        "A soft glow in the song's colour around the record or cover on Now Playing, swelling with the bass.",
         Group::Effects,
-        SIDEBAR | PAGE | DRAWER,
+        PAGE | DRAWER,
         |s| s.effects.halo,
         |s, on| s.effects.halo = on,
     ),
@@ -397,7 +456,7 @@ static SETTINGS: &[Setting] = &[
         "Ambient light behind videos",
         super::video::AMBIENT_HINT,
         Group::Effects,
-        SIDEBAR | PAGE | DRAWER,
+        PAGE | DRAWER,
         |s| s.video.ambient,
         |s, on| s.video.ambient = on,
     ),
@@ -580,7 +639,7 @@ impl Skratch {
             .replace("{loudness}", self.state.loudness.hint())
     }
 
-    /// The short form, for the sidebar and the drawer: a checkbox, or the label followed by
+    /// The short form, for the drawer and the full-screen menu: a checkbox, or the label followed by
     /// the control, with the explanation on hover.
     pub(super) fn compact(&mut self, ui: &mut egui::Ui, setting: &Setting) {
         let hint = self.hint(setting);
@@ -686,11 +745,7 @@ impl Skratch {
     pub(super) fn settings_ui(&mut self, ui: &mut egui::Ui) {
         ui.add_space(10.0);
         ui.heading("Settings");
-        ui.label(
-            RichText::new("The sidebar keeps the everyday ones at hand; everything is here.")
-                .color(style::cream_dim()),
-        );
-        ui.add_space(16.0);
+        ui.add_space(8.0);
         ui.horizontal_top(|ui| {
             ui.allocate_ui_with_layout(
                 egui::vec2(NAV, ui.available_height()),
@@ -700,11 +755,14 @@ impl Skratch {
                     ui.spacing_mut().button_padding = egui::vec2(10.0, 6.0);
                     for page in SettingsPage::ALL {
                         let open = self.state.settings_page == page;
-                        let label = RichText::new(page.title()).size(15.0).color(if open {
-                            style::cream()
-                        } else {
-                            style::cream_dim()
-                        });
+                        let label =
+                            RichText::new(page.title())
+                                .size(style::size::NAME)
+                                .color(if open {
+                                    style::cream()
+                                } else {
+                                    style::cream_dim()
+                                });
                         if ui.selectable_label(open, label).clicked() {
                             self.state.settings_page = page;
                         }
@@ -794,11 +852,57 @@ impl Skratch {
                 |this, ui| this.folders_card(ui),
                 |this, ui| this.add_folder_cards(ui),
             ),
+            SettingsPage::Shortcuts => self.columns(
+                ui,
+                |this, ui| {
+                    this.group_cards(ui, &[Group::Shortcuts]);
+                    this.keys_cards(ui, &keys::Section::ALL[..2]);
+                },
+                |this, ui| {
+                    this.keys_cards(ui, &keys::Section::ALL[2..]);
+                    this.other_keys_card(ui);
+                },
+            ),
             SettingsPage::Suggestions => self.group_cards(ui, &[Group::Suggestions]),
-            SettingsPage::Playback => self.group_cards(ui, &[Group::Playback]),
+            SettingsPage::Playback => self.group_cards(ui, &[Group::Playback, Group::ListenBrainz]),
             SettingsPage::Tools => self.tools_settings(ui),
             SettingsPage::About => self.about_cards(ui),
         }
+    }
+
+    /// A card of keys for each of these sections, drawn from the list in `keys`.
+    fn keys_cards(&mut self, ui: &mut egui::Ui, sections: &[keys::Section]) {
+        let on = !self.state.shortcuts_off;
+        for section in sections {
+            card(ui, section.title(), |ui| {
+                let mut first = true;
+                for shortcut in keys::LIST.iter().filter(|s| s.section == *section) {
+                    if !first {
+                        divider(ui);
+                    }
+                    first = false;
+                    key_row(ui, on, shortcut.name, &shortcut.text());
+                }
+            });
+        }
+    }
+
+    /// Keys that are handled where they apply, not in the list.
+    fn other_keys_card(&mut self, ui: &mut egui::Ui) {
+        let on = !self.state.shortcuts_off;
+        card(ui, "Elsewhere", |ui| {
+            for (i, (name, keys)) in keys::ELSEWHERE.iter().enumerate() {
+                if i > 0 {
+                    divider(ui);
+                }
+                key_row(ui, on, name, keys);
+            }
+        });
+        ui.label(
+            RichText::new("Letters, arrows and Space leave a text box alone while you type in it.")
+                .size(style::size::SMALL)
+                .color(style::cream_dim()),
+        );
     }
 
     fn setup_card(&mut self, ui: &mut egui::Ui) {
@@ -915,7 +1019,7 @@ impl Skratch {
             row(
                 ui,
                 true,
-                "Now playing shows",
+                "Now Playing shows",
                 "A spinning record with its tonearm, or the cover as a large square. Each theme remembers its own choice.",
                 |ui| {
                     let mut art = self.now_playing_art();
@@ -935,7 +1039,7 @@ impl Skratch {
         });
     }
 
-    /// Music folders, as in the sidebar but with the whole paths shown.
+    /// The music folders, each with its whole path.
     fn folders_card(&mut self, ui: &mut egui::Ui) {
         card(ui, "Music folders", |ui| {
             let mut remove = None;
@@ -1011,17 +1115,25 @@ impl Skratch {
         });
         card(ui, "Library", |ui| {
             let tracks = format!("{} tracks", self.tracks.len());
-            row(
-                ui,
-                !self.busy,
-                &tracks,
-                "Folders update automatically; a refresh reads them all again.",
-                |ui| {
-                    if ui.button("Refresh library").clicked() {
-                        self.command(Command::Refresh);
-                    }
-                },
-            );
+            // Quick background rescans would otherwise flash the spinner.
+            let busy_delay = std::time::Duration::from_millis(300);
+            let slow = self.busy_since.is_some_and(|t| t.elapsed() > busy_delay);
+            if self.busy && !slow {
+                ui.ctx().request_repaint_after(busy_delay);
+            }
+            let hint = if slow {
+                "Updating library..."
+            } else {
+                "Folders update automatically; a refresh reads them all again."
+            };
+            row(ui, !slow, &tracks, hint, |ui| {
+                if ui.button("Refresh library").clicked() {
+                    self.command(Command::Refresh);
+                }
+                if slow {
+                    ui.spinner();
+                }
+            });
         });
     }
 }
@@ -1030,7 +1142,7 @@ impl Skratch {
 pub(super) fn card(ui: &mut egui::Ui, title: &str, add: impl FnOnce(&mut egui::Ui)) {
     ui.label(
         RichText::new(title.to_uppercase())
-            .size(11.0)
+            .size(style::size::CAPTION)
             .strong()
             .color(style::cream_dim()),
     );
@@ -1069,11 +1181,44 @@ pub(super) fn row(
     });
 }
 
+/// A key's name on the left and the key itself, in a small box, on the right.
+fn key_row(ui: &mut egui::Ui, enabled: bool, name: &str, keys: &str) {
+    ui.add_enabled_ui(enabled, |ui| {
+        ui.add_space(5.0);
+        ui.horizontal(|ui| {
+            ui.label(
+                RichText::new(name)
+                    .size(style::size::NAME)
+                    .color(style::cream()),
+            );
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                Frame::new()
+                    .fill(style::bg().gamma_multiply(0.6))
+                    .stroke(egui::Stroke::new(1.0_f32, style::edge()))
+                    .corner_radius(egui::CornerRadius::same(5))
+                    .inner_margin(Margin::symmetric(8, 2))
+                    .show(ui, |ui| {
+                        ui.label(RichText::new(keys).size(style::size::SMALL).monospace());
+                    });
+            });
+        });
+        ui.add_space(5.0);
+    });
+}
+
 /// A setting's name with its explanation beneath.
 fn text(ui: &mut egui::Ui, label: &str, hint: &str) {
-    ui.label(RichText::new(label).size(14.5).color(style::cream()));
+    ui.label(
+        RichText::new(label)
+            .size(style::size::NAME)
+            .color(style::cream()),
+    );
     ui.add_space(1.0);
-    ui.label(RichText::new(hint).size(12.5).color(style::cream_dim()));
+    ui.label(
+        RichText::new(hint)
+            .size(style::size::SMALL)
+            .color(style::cream_dim()),
+    );
 }
 
 pub(super) fn divider(ui: &mut egui::Ui) {

@@ -605,7 +605,12 @@ fn excluded_songs_stay_out_of_scans_and_deleted_ones_leave_the_disk() {
     );
     assert_eq!(library.excluded().unwrap().len(), 1);
 
-    let (count, failed) = library.delete_files(&[gone]).unwrap();
+    // not the real trash: the temporary folder's volume would get a trash folder of its own
+    let (count, failed) = library
+        .delete_files_with(&[gone], |path| {
+            fs::remove_file(path).map_err(|e| e.to_string())
+        })
+        .unwrap();
     assert_eq!((count, failed.len()), (1, 0));
     assert!(!music.join("gone.wav").exists());
     library.scan(true).unwrap();
@@ -616,4 +621,71 @@ fn excluded_songs_stay_out_of_scans_and_deleted_ones_leave_the_disk() {
     library.scan(true).unwrap();
     assert_eq!(library.tracks().unwrap().len(), 2);
     assert!(library.excluded().unwrap().is_empty());
+}
+
+#[test]
+fn the_date_added_is_kept_and_older_rows_read_as_the_files_date() {
+    let temp = tempfile::tempdir().unwrap();
+    let (data, music) = (temp.path().join("data"), temp.path().join("music"));
+    fs::create_dir_all(&music).unwrap();
+    write_wav(&music.join("a.wav"));
+    let old = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000);
+    fs::File::options()
+        .write(true)
+        .open(music.join("a.wav"))
+        .unwrap()
+        .set_modified(old)
+        .unwrap();
+
+    let mut library = Library::open(&data).unwrap();
+    library.add_source(&music).unwrap();
+    library.scan(false).unwrap();
+    let added = library.tracks().unwrap()[0].added_at;
+    assert!(added > 1_000_000, "{added}");
+    library.scan(true).unwrap();
+    assert_eq!(library.tracks().unwrap()[0].added_at, added);
+    drop(library);
+
+    // a library from before the column was there
+    rusqlite::Connection::open(data.join("library.sqlite3"))
+        .unwrap()
+        .execute_batch("ALTER TABLE tracks DROP COLUMN added_at;")
+        .unwrap();
+    let library = Library::open(&data).unwrap();
+    assert_eq!(library.tracks().unwrap()[0].added_at, 1_000_000);
+}
+
+/// The test starts itself again with its own data folder, so the trash it fills is inside the
+/// temporary folder and never the user's.
+#[cfg(target_os = "linux")]
+#[test]
+fn deleted_files_go_to_the_trash() {
+    let Some(root) = std::env::var_os("SKRATCH_TRASH_TEST") else {
+        let temp = tempfile::tempdir().unwrap();
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "deleted_files_go_to_the_trash"])
+            .env("SKRATCH_TRASH_TEST", temp.path())
+            .env("XDG_DATA_HOME", temp.path().join("share"))
+            .status()
+            .unwrap();
+        assert!(status.success());
+        return;
+    };
+    let root = std::path::PathBuf::from(root);
+    let music = root.join("music");
+    fs::create_dir_all(&music).unwrap();
+    write_wav(&music.join("gone.wav"));
+    write_wav(&music.join("already.wav"));
+    let mut library = Library::open(&root.join("data")).unwrap();
+    library.add_source(&music).unwrap();
+    library.scan(false).unwrap();
+    let ids: Vec<i64> = library.tracks().unwrap().iter().map(|t| t.id).collect();
+    fs::remove_file(music.join("already.wav")).unwrap();
+
+    let (count, failed) = library.delete_files(&ids).unwrap();
+    assert_eq!((count, failed), (2, Vec::new()));
+    assert!(!music.join("gone.wav").exists());
+    assert!(root.join("share/Trash/files/gone.wav").is_file());
+    assert!(root.join("share/Trash/info/gone.wav.trashinfo").is_file());
+    assert!(library.tracks().unwrap().is_empty());
 }

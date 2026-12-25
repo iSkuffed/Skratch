@@ -57,7 +57,7 @@ pub enum Command {
     Suggested(Vec<i64>, u8, i64),
     /// Takes these tracks out of Skratch (the files stay on the disk).
     Exclude(Vec<i64>),
-    /// Deletes these tracks' files from the disk, for good.
+    /// Moves these tracks' files to the system trash.
     Delete(Vec<i64>),
     /// Lets these excluded files back into Skratch.
     Include(Vec<PathBuf>),
@@ -250,7 +250,7 @@ impl Service {
                                 library.exclude(&ids)?;
                                 send(Event::Excluded(library.excluded()?));
                                 send(Event::Message(format!(
-                                    "Took {} out of Skratch; the files are untouched.",
+                                    "Removed {} from the library; the files are untouched.",
                                     plural(ids.len(), "song")
                                 )));
                                 Ok(())
@@ -263,9 +263,9 @@ impl Service {
                             Command::Delete(ids) => {
                                 let (gone, failed) = library.delete_files(&ids)?;
                                 let mut message =
-                                    format!("Deleted {} from the disk.", plural(gone, "file"));
+                                    format!("Moved {} to the trash.", plural(gone, "file"));
                                 for line in failed.iter().take(3) {
-                                    message.push_str(&format!("\nCould not delete {line}"));
+                                    message.push_str(&format!("\nCould not move {line}"));
                                 }
                                 send(Event::Message(message));
                                 Ok(())

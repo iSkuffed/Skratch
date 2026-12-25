@@ -125,6 +125,7 @@ pub struct Colors {
     pub accent: Hex,
     pub follow_cover: bool,
     pub close_hover: Hex,
+    pub danger: Hex,
 }
 
 impl Default for Colors {
@@ -148,6 +149,7 @@ impl Default for Colors {
             accent: rgb(240, 150, 78),
             follow_cover: true,
             close_hover: rgb(190, 66, 56),
+            danger: rgb(235, 100, 90),
         }
     }
 }
@@ -507,6 +509,8 @@ mod tests {
         assert_eq!(theme.name, "Mint");
         assert_eq!(theme.colors.accent.0, Color32::from_rgb(0x33, 0xcc, 0x99));
         assert_eq!(theme.colors.text, Colors::default().text);
+        // a theme file from before `danger` existed still loads, with the classic red
+        assert_eq!(theme.colors.danger, Colors::default().danger);
         assert_eq!(theme.shape, Shape::default());
         let see_through = parse("[colors]\npanel = \"#10203080\"").unwrap();
         assert_eq!(see_through.colors.panel.0.a(), 0x80);

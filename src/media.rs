@@ -60,7 +60,8 @@ impl DesktopControls {
         hwnd: Option<*mut std::ffi::c_void>,
     ) -> Result<Self> {
         let mut controls = MediaControls::new(PlatformConfig {
-            dbus_name: "skratch",
+            // a second build that runs beside the everyday one needs a name of its own
+            dbus_name: option_env!("SKRATCH_MEDIA_NAME").unwrap_or("skratch"),
             display_name: "Skratch",
             hwnd,
         })

@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 use skratch::queue::Queue;
 use std::{fs, io::Write, path::Path};
 
-/// What the right-hand side of the Now playing page shows.
+/// What the right-hand side of the Now Playing page shows.
 #[derive(Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum NowPanel {
     #[default]
@@ -240,7 +240,7 @@ pub struct Effects {
     pub scratch: bool,
     /// Playhead glow, bars that follow the bass, and a scrub line on hover.
     pub seek_life: bool,
-    /// Pages and the Now playing views fade in, cards stagger in, covers crossfade and
+    /// Pages and the Now Playing views fade in, cards stagger in, covers crossfade and
     /// play/pause morphs.
     pub transitions: bool,
     /// A soft glow in the song's colour around the record or cover that swells with the bass.
@@ -429,11 +429,23 @@ pub struct SavedState {
     pub suggest_sweep_off: bool,
     /// How loudness is levelled between songs.
     pub loudness: skratch::player::Loudness,
+    /// The audio device mpv plays to (`player::AudioDevice::name`); empty for the system default.
+    pub output_device: String,
+    /// Tells ListenBrainz what is played. Off until the user switches it on and gives a token.
+    pub listenbrainz: bool,
+    /// The user's ListenBrainz token. A secret: never log or show it.
+    pub listenbrainz_token: String,
+    /// The mini player stays above other windows (where the desktop allows it).
+    pub mini_on_top: bool,
     /// Gapless playback is on unless this is set (stored inverted so an old save gets it).
     pub gapless_off: bool,
     /// Skratch asks GitHub for a newer version on start unless this is set (stored inverted so
     /// an old save gets the check).
     pub update_check_off: bool,
+    /// The keyboard shortcuts work unless this is set (stored inverted so an old save has them).
+    pub shortcuts_off: bool,
+    /// Smart playlists show under Playlists unless this is set (stored inverted likewise).
+    pub smart_off: bool,
     /// Seconds each song fades out and the next fades in; 0 for none.
     pub fade_secs: u8,
     /// Which tracks the library lists show.
@@ -441,6 +453,12 @@ pub struct SavedState {
     /// The library lists' order, and whether it runs high to low.
     pub sort: Sort,
     pub descending: bool,
+    /// A playlist's own order, kept apart from the library's; `None` is "Playlist Order", the
+    /// order the songs were put in (and dragged to).
+    pub playlist_sort: Option<Sort>,
+    pub playlist_descending: bool,
+    /// Which tracks a playlist shows.
+    pub playlist_show: Show,
     pub lyric_style: LyricStyle,
     pub effects: Effects,
     pub visualizer: Visualizer,
@@ -469,6 +487,7 @@ pub enum SettingsPage {
     Lyrics,
     Suggestions,
     Playback,
+    Shortcuts,
     Appearance,
     NowPlaying,
     Library,
@@ -477,11 +496,12 @@ pub enum SettingsPage {
 }
 
 impl SettingsPage {
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 10] = [
         Self::General,
         Self::Lyrics,
         Self::Suggestions,
         Self::Playback,
+        Self::Shortcuts,
         Self::Appearance,
         Self::NowPlaying,
         Self::Library,
@@ -493,7 +513,12 @@ impl SettingsPage {
     pub fn columns(self) -> bool {
         matches!(
             self,
-            Self::General | Self::Lyrics | Self::Appearance | Self::NowPlaying | Self::Library
+            Self::General
+                | Self::Lyrics
+                | Self::Shortcuts
+                | Self::Appearance
+                | Self::NowPlaying
+                | Self::Library
         )
     }
 
@@ -503,8 +528,9 @@ impl SettingsPage {
             Self::Lyrics => "Lyrics & online",
             Self::Suggestions => "Suggestions",
             Self::Playback => "Playback",
+            Self::Shortcuts => "Shortcuts",
             Self::Appearance => "Appearance",
-            Self::NowPlaying => "Now playing",
+            Self::NowPlaying => "Now Playing",
             Self::Library => "Library & folders",
             Self::Tools => "Tools & downloads",
             Self::About => "About",
@@ -590,6 +616,12 @@ mod tests {
         assert!(back.sort == Sort::Plays && back.descending);
         let old: SavedState = serde_json::from_str(r#"{"volume": 50.0}"#).unwrap();
         assert!(old.sort == Sort::Album && !old.descending);
+        // a playlist's order is its own, and an old save keeps the songs as they were put in
+        state.playlist_sort = Some(Sort::Title);
+        let back: SavedState =
+            serde_json::from_str(&serde_json::to_string(&state).unwrap()).unwrap();
+        assert!(back.playlist_sort == Some(Sort::Title) && back.sort == Sort::Plays);
+        assert!(old.playlist_sort.is_none() && !old.playlist_descending);
     }
 
     #[test]

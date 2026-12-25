@@ -31,7 +31,16 @@ pub enum PlayerEvent {
     Error(String),
 }
 
-type CommandReply = (u64, std::result::Result<(), String>);
+type CommandReply = (u64, std::result::Result<Value, String>);
+
+/// One of the places mpv can send sound to.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct AudioDevice {
+    /// What `set_device` takes; `auto` is the system's default.
+    pub name: String,
+    /// What to show.
+    pub description: String,
+}
 
 pub struct Player {
     pub events: Receiver<PlayerEvent>,
@@ -328,12 +337,40 @@ impl Player {
             .context("set mpv audio filters")
     }
 
+    /// The outputs mpv can see right now, the system default (`auto`) first.
+    pub fn devices(&mut self) -> Result<Vec<AudioDevice>> {
+        let list = self
+            .request(vec![json!("get_property"), json!("audio-device-list")])
+            .context("list audio devices")?;
+        serde_json::from_value(list).context("read the list of audio devices")
+    }
+
+    /// Sends the sound to the device called `name` (empty or `auto`: the system default).
+    /// A device that is not there, such as unplugged headphones, gives the default and `false`.
+    pub fn set_device(&mut self, name: &str) -> Result<bool> {
+        let auto = name.is_empty() || name == "auto";
+        let found = auto || self.devices()?.iter().any(|device| device.name == name);
+        let name = if auto || !found { "auto" } else { name };
+        self.command(vec![
+            json!("set_property"),
+            json!("audio-device"),
+            json!(name),
+        ])
+        .context("set mpv audio device")?;
+        Ok(found)
+    }
+
     pub fn stop(&mut self) -> Result<()> {
         self.command(vec![json!("stop")])
             .context("stop mpv playback")
     }
 
     fn command(&mut self, arguments: Vec<Value>) -> Result<()> {
+        self.request(arguments).map(drop)
+    }
+
+    /// Sends a command and waits for the `data` of its reply.
+    fn request(&mut self, arguments: Vec<Value>) -> Result<Value> {
         let request_id = self.next_request_id;
         self.next_request_id = self.next_request_id.wrapping_add(1).max(1);
         let command_name = arguments
@@ -604,7 +641,8 @@ fn read_messages(
             message.get("error"),
         ) {
             if error.as_str() == Some("success") {
-                let _ = replies.send((request_id, Ok(())));
+                let data = message.get("data").cloned().unwrap_or_default();
+                let _ = replies.send((request_id, Ok(data)));
             } else {
                 let error = error
                     .as_str()

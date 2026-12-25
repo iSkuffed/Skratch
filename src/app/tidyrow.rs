@@ -9,6 +9,8 @@ use skratch::{model::Track, suggest::Choice};
 pub(super) const ROW: f32 = 132.0;
 /// Height of a song's card when it only has its cover and details (no list of changes).
 pub(super) const SLIM: f32 = 92.0;
+/// Height of a duplicate's card, which has a third row of buttons.
+pub(super) const COPY: f32 = 110.0;
 /// Height of a heading between groups of cards.
 pub(super) const HEAD: f32 = 34.0;
 /// Side of a cover picture.
@@ -63,7 +65,7 @@ pub(super) fn cover(ui: &mut egui::Ui, texture: Option<TextureId>, empty: &str) 
                 rect.center(),
                 egui::Align2::CENTER_CENTER,
                 empty,
-                egui::FontId::proportional(11.0),
+                egui::FontId::proportional(style::size::CAPTION),
                 style::cream_dim(),
             );
         }
@@ -87,7 +89,7 @@ pub(super) fn identity(ui: &mut egui::Ui, track: &Track) {
     ui.add(
         egui::Label::new(
             RichText::new(title)
-                .size(15.0)
+                .size(style::size::NAME)
                 .strong()
                 .color(style::cream()),
         )
@@ -106,8 +108,15 @@ pub(super) fn identity(ui: &mut egui::Ui, track: &Track) {
         time(track.duration),
         name
     );
-    ui.add(egui::Label::new(RichText::new(line).size(12.0).color(style::cream_dim())).truncate())
-        .on_hover_text(track.path.display().to_string());
+    ui.add(
+        egui::Label::new(
+            RichText::new(line)
+                .size(style::size::SMALL)
+                .color(style::cream_dim()),
+        )
+        .truncate(),
+    )
+    .on_hover_text(track.path.display().to_string());
 }
 
 /// "Year    none → 2021": what a field is now and what it would become.
@@ -116,16 +125,31 @@ pub(super) fn change_line(ui: &mut egui::Ui, field: &str, from: &str, to: &str, 
         ui.spacing_mut().item_spacing.x = 6.0;
         ui.add_sized(
             [FIELD_W, 15.0],
-            egui::Label::new(RichText::new(field).size(12.0).color(style::cream_dim())),
+            egui::Label::new(
+                RichText::new(field)
+                    .size(style::size::SMALL)
+                    .color(style::cream_dim()),
+            ),
         );
         let from = if from.is_empty() {
-            RichText::new("none").size(12.0).italics()
+            RichText::new("none").size(style::size::SMALL).italics()
         } else {
-            RichText::new(shown(from, "")).size(12.0)
+            RichText::new(shown(from, "")).size(style::size::SMALL)
         };
         ui.label(from.color(style::cream_dim()));
-        ui.label(RichText::new("→").size(12.0).color(style::cream_dim()));
-        ui.add(egui::Label::new(RichText::new(shown(to, "")).size(12.0).color(accent)).truncate());
+        ui.label(
+            RichText::new("→")
+                .size(style::size::SMALL)
+                .color(style::cream_dim()),
+        );
+        ui.add(
+            egui::Label::new(
+                RichText::new(shown(to, ""))
+                    .size(style::size::SMALL)
+                    .color(accent),
+            )
+            .truncate(),
+        );
     });
 }
 
@@ -150,7 +174,11 @@ pub(super) fn changes(ui: &mut egui::Ui, choice: &Choice, has_cover: bool, accen
     }
     if total > shown {
         let more = format!("+{} more", total - shown);
-        ui.label(RichText::new(more).size(12.0).color(style::cream_dim()));
+        ui.label(
+            RichText::new(more)
+                .size(style::size::SMALL)
+                .color(style::cream_dim()),
+        );
     }
 }
 

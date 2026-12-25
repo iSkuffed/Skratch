@@ -6,8 +6,6 @@ use eframe::egui::{self, Color32, CornerRadius, RichText};
 use skratch::tools::{self, Found, Msg, Status, Step};
 use std::sync::mpsc;
 
-const BAD: Color32 = Color32::from_rgb(230, 100, 90);
-
 pub struct Setup {
     downloads: bool,
 }
@@ -89,7 +87,7 @@ fn row_title(ui: &mut egui::Ui, text: &str) {
     ui.separator();
     ui.label(
         RichText::new(text)
-            .size(16.0)
+            .size(style::size::LARGE)
             .strong()
             .color(style::cream()),
     );
@@ -236,7 +234,7 @@ impl Skratch {
         ui.add_space(4.0);
         ui.label(
             RichText::new("Welcome to Skratch")
-                .size(26.0)
+                .size(style::size::HERO)
                 .strong()
                 .color(style::cream()),
         );
@@ -395,7 +393,7 @@ impl Skratch {
             });
         }
         for error in &errors {
-            ui.colored_label(BAD, error);
+            ui.colored_label(style::danger(), error);
         }
         ui.add_space(8.0);
         ui.horizontal(|ui| {
@@ -572,7 +570,7 @@ impl Skratch {
                 }
             }
             for error in &self.tool_job.errors {
-                ui.colored_label(BAD, error);
+                ui.colored_label(style::danger(), error);
             }
             ui.add_space(8.0);
         });

@@ -1,5 +1,5 @@
 //! Suggested fixes: songs that lack tags or a cover are looked up online, and what turns up is
-//! offered in a card on the Now playing page, one song at a time, to apply or turn down.
+//! offered in a card on the Now Playing page, one song at a time, to apply or turn down.
 use super::{Skratch, listen::now_secs, tidyrow};
 use crate::{service::Command, style};
 use eframe::egui::{self, Color32, CornerRadius, Rect, RichText, Sense, Stroke, pos2, vec2};
@@ -69,7 +69,7 @@ pub struct Suggest {
     shown: HashMap<i64, Shown>,
     /// Songs looked up (or being looked up) this session: not asked twice.
     asked: HashSet<i64>,
-    /// Songs whose card was put away with "Skip" (they stay in Tidy up).
+    /// Songs whose card was put away with "Skip" (they stay in Tidy Up).
     skipped: HashSet<i64>,
     /// The song whose fix was just applied: its card offers Undo.
     just_applied: Option<i64>,
@@ -84,7 +84,7 @@ pub struct Suggest {
     last_sweep: Instant,
     /// Songs looked up in the background this session.
     pub looked_up: usize,
-    /// The Tidy up page shows the applied fixes instead of the waiting ones.
+    /// The Tidy Up page shows the applied fixes instead of the waiting ones.
     pub show_applied: bool,
 }
 
@@ -448,7 +448,7 @@ impl Skratch {
         ))
     }
 
-    /// The card in the corner of the Now playing page: what was found online for the song, with
+    /// The card in the corner of the Now Playing page: what was found online for the song, with
     /// buttons to take it (or, right after, to undo it). It keeps its place and size; only its
     /// contents change.
     pub(super) fn suggest_card(&mut self, ui: &mut egui::Ui, track: &Track, rect: Rect) {
@@ -482,7 +482,7 @@ impl Skratch {
             ui.horizontal(|ui| {
                 ui.label(
                     RichText::new("SUGGESTED FIX")
-                        .size(10.5)
+                        .size(style::size::CAPTION)
                         .color(style::cream_dim()),
                 );
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -495,7 +495,7 @@ impl Skratch {
                     }
                     ui.label(
                         RichText::new(format!("{}/{count}", shown + 1))
-                            .size(12.0)
+                            .size(style::size::SMALL)
                             .color(style::cream()),
                     );
                     if count > 1
@@ -544,7 +544,7 @@ impl Skratch {
                 });
                 if ui
                     .button("Skip")
-                    .on_hover_text("Not now. It waits in Tidy up, under Suggestions.")
+                    .on_hover_text("Not now. It waits in Tidy Up, under Suggestions.")
                     .clicked()
                 {
                     answer = Some(Answer::Skip);
@@ -589,7 +589,7 @@ impl Skratch {
             ui.spacing_mut().item_spacing = vec2(6.0, 4.0);
             ui.label(
                 RichText::new("FIX APPLIED")
-                    .size(10.5)
+                    .size(style::size::CAPTION)
                     .color(style::cream_dim()),
             );
             ui.vertical(|ui| {
@@ -599,7 +599,7 @@ impl Skratch {
                     ui.add(
                         egui::Label::new(
                             RichText::new(format!("Cover: {}", cover.label))
-                                .size(12.0)
+                                .size(style::size::SMALL)
                                 .color(style::cream()),
                         )
                         .truncate(),
@@ -634,7 +634,7 @@ impl Skratch {
         }
     }
 
-    /// Tidy up, "Suggestions": every fix waiting for an answer (to go through in bulk), and the
+    /// Tidy Up, "Suggestions": every fix waiting for an answer (to go through in bulk), and the
     /// applied ones to undo.
     pub(super) fn suggestions_page(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
@@ -669,7 +669,7 @@ impl Skratch {
         if rows.is_empty() {
             ui.add_space(20.0);
             ui.label(
-                "Nothing is waiting. While you listen, Skratch looks up songs that lack an album, year, track number or cover, and what it finds waits here (and on the Now playing page) until you apply or turn it down. The checkboxes under Settings turn this off.",
+                "Nothing is waiting. While you listen, Skratch looks up songs that lack an album, year, track number or cover, and what it finds waits here (and on the Now Playing page) until you apply or turn it down. The checkboxes under Settings turn this off.",
             );
             return;
         }
@@ -681,7 +681,7 @@ impl Skratch {
             });
             apply_all = super::listen::confirm_button(
                 ui,
-                "Apply all",
+                "Apply All",
                 &format!(
                     "This writes the first suggestion for each of the {} songs into its file (tags, and the cover). Apply them all?",
                     rows.len()
@@ -775,7 +775,7 @@ impl Skratch {
                                     }
                                     ui.label(
                                         RichText::new(format!("{}/{count}", at + 1))
-                                            .size(12.0)
+                                            .size(style::size::SMALL)
                                             .color(style::cream()),
                                     );
                                     if chevron(ui, Way::Right)
@@ -868,7 +868,14 @@ impl Skratch {
 /// The lines of a card: each change, and the cover.
 fn change_lines(ui: &mut egui::Ui, choice: &Choice) {
     let line = |ui: &mut egui::Ui, text: String| {
-        ui.add(egui::Label::new(RichText::new(text).size(12.0).color(style::cream())).truncate());
+        ui.add(
+            egui::Label::new(
+                RichText::new(text)
+                    .size(style::size::SMALL)
+                    .color(style::cream()),
+            )
+            .truncate(),
+        );
     };
     for change in choice.changes.iter().take(4) {
         line(

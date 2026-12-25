@@ -456,3 +456,17 @@ fn a_queued_file_follows_the_first_without_loading_again() {
         "a cleared file must not start"
     );
 }
+
+#[test]
+fn the_output_device_is_listed_and_a_missing_one_falls_back() {
+    if !mpv_available() {
+        eprintln!("skipping mpv integration test because mpv is not installed");
+        return;
+    }
+    let mut player = Player::start_with_output(Arc::new(|| {}), Some("null")).unwrap();
+    let devices = player.devices().unwrap();
+    assert!(devices.iter().any(|device| device.name == "auto"));
+    assert!(player.set_device("").unwrap());
+    assert!(player.set_device(&devices.last().unwrap().name).unwrap());
+    assert!(!player.set_device("pipewire/no-such-device").unwrap());
+}

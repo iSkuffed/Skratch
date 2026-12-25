@@ -104,10 +104,6 @@ impl Skratch {
         })
     }
 
-    pub(super) fn row_track(&self, index: usize) -> &Track {
-        row(&self.tracks, &self.open.temps, index)
-    }
-
     /// The one way in: paths and `file://` links from a drop, the command line, a second launch
     /// or the desktop. Songs play (or join the queue), folders are asked about, and whatever
     /// cannot be opened is said so.

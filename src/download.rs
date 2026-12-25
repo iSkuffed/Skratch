@@ -1196,7 +1196,7 @@ exit 1
         let Some((_, fields)) = stat.rsplit_once(") ") else {
             return false;
         };
-        !fields.starts_with('Z')
+        !fields.starts_with(['Z', 'X'])
     }
 
     fn wait_for_process_exit(pid: u32) {

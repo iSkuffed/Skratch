@@ -280,11 +280,7 @@ impl Skratch {
             self.load_theme();
         }
         if let Some(error) = &self.themes.error {
-            ui.label(
-                egui::RichText::new(error)
-                    .small()
-                    .color(Color32::from_rgb(235, 100, 90)),
-            );
+            ui.label(egui::RichText::new(error).small().color(style::danger()));
         }
         if ui
             .button("Open themes folder")

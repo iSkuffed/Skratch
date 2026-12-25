@@ -144,6 +144,21 @@ impl Library {
                 )
                 .context("add suggestion columns")?;
         }
+        // added later: when the file was first seen. Older rows start with the file's own date,
+        // copied once so that a later tag edit does not make the song look new.
+        let has_added: i64 = connection.query_row(
+            "SELECT COUNT(*) FROM pragma_table_info('tracks') WHERE name = 'added_at'",
+            [],
+            |row| row.get(0),
+        )?;
+        if has_added == 0 {
+            connection
+                .execute_batch(
+                    "ALTER TABLE tracks ADD COLUMN added_at INTEGER;
+                     UPDATE tracks SET added_at = modified_ns / 1000000000;",
+                )
+                .context("add the date-added column")?;
+        }
 
         Ok(Self {
             connection,
@@ -232,16 +247,26 @@ impl Library {
         Ok(())
     }
 
-    /// Deletes these tracks' files from the disk (for good) and takes them out of the library.
-    /// Returns how many files went and what could not be deleted.
+    /// Moves these tracks' files to the system trash and takes them out of the library.
+    /// Returns how many files went and what could not be moved; those stay as they were.
     pub fn delete_files(&mut self, ids: &[i64]) -> Result<(usize, Vec<String>)> {
+        self.delete_files_with(ids, |path| trash::delete(path).map_err(|e| e.to_string()))
+    }
+
+    /// `delete_files`, with `discard` getting rid of each file.
+    pub fn delete_files_with(
+        &mut self,
+        ids: &[i64],
+        mut discard: impl FnMut(&Path) -> std::result::Result<(), String>,
+    ) -> Result<(usize, Vec<String>)> {
         let _writing = MEDIA_WRITE.lock().unwrap_or_else(|e| e.into_inner());
         let (mut gone, mut failed) = (Vec::new(), Vec::new());
         for id in ids {
             let path = track_by_id(&self.connection, *id)?.path;
-            match fs::remove_file(&path) {
+            let missing = fs::symlink_metadata(&path)
+                .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound);
+            match if missing { Ok(()) } else { discard(&path) } {
                 Ok(()) => gone.push(*id),
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => gone.push(*id),
                 Err(e) => failed.push(format!("{}: {e}", path_label(&path))),
             }
         }
@@ -278,7 +303,8 @@ impl Library {
             "SELECT id, path, title, artist, album, album_artist, genre, year,
                     track_number, disc_number, duration, artwork,
                     COALESCE(plays, 0), last_played, COALESCE(rating, 0),
-                    COALESCE(suggest, 0), suggest_at
+                    COALESCE(suggest, 0), suggest_at,
+                    COALESCE(added_at, modified_ns / 1000000000)
              FROM tracks LEFT JOIN track_stats ON track_id = id
              ORDER BY artist COLLATE NOCASE, album COLLATE NOCASE,
                       disc_number, track_number, title COLLATE NOCASE, path",
@@ -339,6 +365,9 @@ impl Library {
         let mut all_found = HashSet::new();
         let mut parse_fallbacks = BTreeMap::<String, usize>::new();
         let mut last_cover = LastCover::default();
+        let now = std::time::SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |since| since.as_secs() as i64);
         let transaction = self.connection.transaction()?;
 
         for source in source_paths {
@@ -462,9 +491,9 @@ impl Library {
                     "INSERT INTO tracks (
                          path, size, modified_ns, title, artist, album, album_artist,
                          genre, year, track_number, disc_number, duration, artwork,
-                         artwork_source, artwork_size, artwork_modified_ns
+                         artwork_source, artwork_size, artwork_modified_ns, added_at
                      ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12,
-                               NULL, NULL, NULL, NULL)
+                               NULL, NULL, NULL, NULL, ?13)
                      ON CONFLICT(path) DO UPDATE SET
                          size = excluded.size,
                          modified_ns = excluded.modified_ns,
@@ -490,6 +519,7 @@ impl Library {
                         parsed.track_number.map(i64::from),
                         parsed.disc_number.map(i64::from),
                         parsed.duration,
+                        now,
                     ],
                 )?;
                 let track_id: i64 = transaction.query_row(
@@ -975,6 +1005,7 @@ fn track_from_row(row: &Row<'_>) -> rusqlite::Result<Track> {
         rating: row.get::<_, i64>(14)?.clamp(0, 5) as u8,
         suggest: row.get::<_, i64>(15)?.clamp(0, 255) as u8,
         suggest_at: row.get(16)?,
+        added_at: row.get(17)?,
     })
 }
 
@@ -984,7 +1015,8 @@ fn track_by_id(connection: &Connection, id: i64) -> Result<Track> {
             "SELECT id, path, title, artist, album, album_artist, genre, year,
                     track_number, disc_number, duration, artwork,
                     COALESCE(plays, 0), last_played, COALESCE(rating, 0),
-                    COALESCE(suggest, 0), suggest_at
+                    COALESCE(suggest, 0), suggest_at,
+                    COALESCE(added_at, modified_ns / 1000000000)
              FROM tracks LEFT JOIN track_stats ON track_id = id WHERE id = ?1",
             [id],
             track_from_row,
