@@ -129,6 +129,11 @@ h3 { font-size: 1.45rem; margin-top: 3rem; }
 .window video { width: 100%; height: auto; display: block; background: var(--panel); }
 .caption { color: var(--dim); margin-top: 1rem; }
 
+/* moving covers: words, then the video full width, then the details */
+.moving { padding-bottom: 6rem; }
+.moving .lead { max-width: 46em; }
+.moving .points { grid-template-columns: repeat(2, 1fr); gap: 1rem 3rem; margin: 2rem 0 0; }
+
 /* the sites it saves from, under the hero's words */
 .sources { display: flex; flex-wrap: wrap; gap: .5rem; list-style: none; padding: 0; margin: 0 0 2rem; }
 .sources li { padding: .3rem .85rem; border-radius: 999px; border: 1px solid var(--edge); background: var(--panel); color: var(--dim); font-size: .95rem; }
@@ -178,7 +183,8 @@ footer p { margin: 0; }
   .deck { order: -1; max-width: 320px; justify-self: center; }
   .features dl { grid-template-columns: 1fr; }
   .files li { flex-direction: column; align-items: flex-start; gap: .8rem; }
-  .top nav a:nth-child(-n+2) { display: none; }
+  .top nav a:nth-child(-n+3) { display: none; }
+  .moving .points { grid-template-columns: 1fr; }
   .split, .split.flip { grid-template-columns: 1fr; gap: 2rem; padding-bottom: 5rem; }
   .split.flip .copy { order: 0; }
 }

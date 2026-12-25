@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Skratch: a vinyl-themed music player for Linux and Windows</title>
-<meta name="description" content="A small, native music player for Linux and Windows that also saves songs from YouTube, SoundCloud and Spotify links. Synced lyrics, a visualizer, Liquid Glass and themes you can make yourself.">
+<meta name="description" content="A small, native music player for Linux and Windows that also saves songs from YouTube, SoundCloud and Spotify links. Synced lyrics, a visualizer, moving covers, Liquid Glass and themes you can make yourself.">
 <meta property="og:title" content="Skratch">
 <meta property="og:description" content="A small, native, vinyl-themed music player for Linux and Windows.">
 <meta property="og:image" content="https://iskuffed.github.io/Skratch/media/liquid-glass.jpg">
@@ -16,6 +16,7 @@
 <header class="top">
   <a class="brand" href="./"><img src="img/logo.png" alt="" width="28" height="25">Skratch</a>
   <nav>
+    <a href="#moving">Moving covers</a>
     <a href="#links">Save from links</a>
     <a href="#themes">Themes</a>
     <a href="#download">Get Skratch</a>
@@ -56,6 +57,23 @@
       aria-label="Skratch in the Liquid Glass theme, skipping through three songs: the cover's colours glow through frosted panels, with lyrics, the visualizer and the library"></video>
   </figure>
   <p class="caption" id="caption">Liquid Glass: frosted panels with the cover's colours glowing through them.</p>
+</section>
+
+<section class="moving" id="moving" aria-labelledby="moving-title">
+  <p class="kicker">New in 0.5.0</p>
+  <h2 id="moving-title">Moving covers</h2>
+  <p class="lead">Give a song a short looping video as its cover. Paste a link or choose a video, drag a square over the part you want, and Skratch looks for the spot where the video repeats, so the loop joins cleanly. Now Playing shows it in place of the still cover.</p>
+  <figure class="window">
+    <video id="moving-shot" src="media/moving-cover.mp4" poster="media/moving-cover.jpg" width="1360" height="860" autoplay muted loop playsinline
+      aria-label="Skratch in the Liquid Glass theme: right-clicking the cover opens Moving Cover, a short video of a moth is chosen, a square is dragged over the moth, and after Save the cover on Now Playing moves"></video>
+  </figure>
+  <p class="caption">Choosing a square of a video, then the moving cover on Now Playing. The song and the picture are made up for this page.</p>
+  <ul class="points">
+    <li><strong>One song, a few, or a whole album.</strong> Use it for the song, for the songs you selected, or for the whole album, including songs you add later.</li>
+    <li><strong>A link or a file.</strong> Links need <a href="https://github.com/yt-dlp/yt-dlp">yt-dlp</a>, which Skratch can set up. Files can be MP4, WebM, MKV, MOV, M4V or GIF, and up to 60 seconds are used. A video that never repeats fades from its end into its start.</li>
+    <li><strong>Right-click the big cover.</strong> On Now Playing, or pick Edit, then Moving Cover... on any song.</li>
+    <li><strong>Easy to switch off.</strong> Settings &gt; Appearance has a Moving Covers switch. Off, you see the still covers.</li>
+  </ul>
 </section>
 
 <section class="split" id="links" aria-labelledby="links-title">
@@ -119,6 +137,12 @@ blur = 6.0</code></pre>
     <div><dt>Your library, left alone</dt><dd>Albums, artists and tracks from your own folders. Skratch watches them for changes and never moves or copies a file.</dd></div>
     <div><dt>Lyrics that follow along</dt><dd>Synced or plain, from an .lrc file, the song's tags, or online if you switch that on. Synced lines light up word by word.</dd></div>
     <div><dt>Now playing</dt><dd>A spinning record, a visualizer, lyrics, the queue and your library on one page. Music videos play their picture with a soft glow in their colours.</dd></div>
+    <div><dt>Drop songs in</dt><dd>Drag songs or folders onto the window, on Wayland too, or use Open With. Play them now or add them to the queue.</dd></div>
+    <div><dt>One song list</dt><dd>The same search, sort, filter and select wherever songs are listed. Drag to reorder the queue and playlists, or use Play Next.</dd></div>
+    <div><dt>Smart playlists</dt><dd>Recently Added, Most Played, Top Rated and Never Played keep themselves up to date. M3U playlists import and export.</dd></div>
+    <div><dt>Keyboard shortcuts</dt><dd>A page lists every key, and you can switch them all off.</dd></div>
+    <div><dt>Mini player and outputs</dt><dd>A small player window, and a choice of which output device the sound goes to.</dd></div>
+    <div><dt>ListenBrainz, if you want it</dt><dd>Off until you switch it on and give it your token.</dd></div>
     <div><dt>Tidy up</dt><dd>Finds duplicates and half-filled tags, and suggests fixes from MusicBrainz that you apply or skip.</dd></div>
     <div><dt>Playback done properly</dt><dd>Gapless, fades between songs, loudness levelling, an EQ, a sleep timer and media keys.</dd></div>
     <div><dt>Updates itself, safely</dt><dd>Checks GitHub on start (switch it off if you like), verifies the signature, and swaps itself in place.</dd></div>
@@ -179,7 +203,8 @@ const looks = {
 };
 const shot = document.getElementById("shot");
 const still = matchMedia("(prefers-reduced-motion: reduce)").matches;
-if (still) { shot.removeAttribute("autoplay"); shot.controls = true; shot.pause(); }
+const moving = document.getElementById("moving-shot");
+if (still) for (const v of [shot, moving]) { v.removeAttribute("autoplay"); v.controls = true; v.pause(); }
 for (const b of document.querySelectorAll("[data-pick]")) {
   b.addEventListener("click", () => {
     const pick = b.dataset.pick, [base, label, text] = looks[pick];

@@ -6,7 +6,9 @@ A small, native, vinyl-themed music player and library for Linux and Windows. Yo
 
 ![Skipping through three songs in the Liquid Glass theme: the colours follow each cover](docs/screenshots/colours.gif)
 
-Smoother videos of both themes are on the [website](https://iskuffed.github.io/Skratch/).
+Smoother videos of both themes, and of a moving cover, are on the [website](https://iskuffed.github.io/Skratch/).
+
+![Choosing the square of a video for a moving cover; the song and the picture are made up](docs/media/moving-cover.jpg)
 
 ## Features
 
@@ -15,10 +17,16 @@ Smoother videos of both themes are on the [website](https://iskuffed.github.io/S
 - **Lyrics:** synced or plain, from a `.lrc` file, the file's tags, or (if you switch it on) LRCLIB, NetEase and Genius. Synced lines follow the song word by word.
 - **Now playing:** a spinning record that pulses with the bass, the visualizer, lyrics, queue and library in one page, and a full-screen visualizer.
 - **Themes:** Classic and Liquid Glass (frosted panels with the cover's colours glowing through) built in, and your own as TOML files. Window buttons go left or right as you like.
+- **Moving covers:** give a song, some songs or a whole album (songs added later too) a short looping video as its cover. Paste a link or choose a video, drag a square over the part you want, and Skratch finds where the video repeats so the loop joins cleanly. Right-click the big cover on Now Playing, or use Edit > Moving Cover... on a song. Links need `yt-dlp`; there is a switch in Settings > Appearance.
 - **Videos:** music videos play their picture, with an ambient glow in the video's colours around it.
 - **Downloads:** paste a link and `yt-dlp` + `ffmpeg` save the audio. Any site yt-dlp supports, no DRM services. A YouTube playlist link saves the whole playlist, skips songs you already have, and can make a Skratch playlist from it. Spotify song, album and playlist links work through [spotDL](https://github.com/spotDL/spotify-downloader) (Skratch fetches it on request): Spotify's own audio is DRM-protected, so each song is found on YouTube and saved with Spotify's tags and cover.
 - **Tidy up:** finds duplicates and unfinished tags, suggests fixes from MusicBrainz that you apply or skip, and marks loose songs as "Singles".
-- **Playback:** queue, playlists, shuffle, repeat, gapless, fades between songs, loudness levelling, EQ, sleep timer, plays and ratings, media keys.
+- **Playback:** queue, playlists, shuffle, repeat, gapless, fades between songs, loudness levelling, EQ, sleep timer, plays and ratings, media keys, a choice of output device.
+- **Song lists:** one list everywhere, with the same search, sort, filter and select. Drag to reorder the queue and playlists, or use Play Next.
+- **Playlists:** smart ones (Recently Added, Most Played, Top Rated, Never Played), and M3U import and export.
+- **Open files:** drag songs or folders onto the window (Wayland too) or use Open With, then play them now or add them to the queue.
+- **Keys and windows:** keyboard shortcuts (Settings > Shortcuts lists them) and a mini player.
+- **ListenBrainz:** optional, off until you switch it on and give it a token.
 - **Updates:** Skratch checks GitHub for a new version on start (you can turn this off), checks its signature and swaps itself in place.
 
 Everything that talks to the internet is off until you ask for it or tick it. [More screenshots](docs/screenshots).
