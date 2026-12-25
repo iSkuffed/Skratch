@@ -460,6 +460,14 @@ static SETTINGS: &[Setting] = &[
         |s| s.video.ambient,
         |s, on| s.video.ambient = on,
     ),
+    switch(
+        "Moving Covers",
+        "Songs that have a moving cover show it on Now Playing instead of the still cover. Off, they only show the still one.",
+        Group::Effects,
+        PAGE | DRAWER,
+        |s| !s.moving_off,
+        |s, on| s.moving_off = !on,
+    ),
     control(
         "Style",
         "How the sound is drawn. Off shows nothing in its place.",

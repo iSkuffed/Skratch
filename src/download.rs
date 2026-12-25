@@ -341,20 +341,20 @@ impl JobControl {
     }
 }
 
-fn validate_request(request: &DownloadRequest) -> Result<(Url, PathBuf)> {
-    ensure!(!request.url.is_empty(), "URL is required");
-    ensure!(request.url.len() <= MAX_URL_BYTES, "URL is too long");
+/// A web address that can be handed to yt-dlp.
+pub fn check_url(text: &str) -> Result<Url> {
+    ensure!(!text.is_empty(), "URL is required");
+    ensure!(text.len() <= MAX_URL_BYTES, "URL is too long");
     ensure!(
-        !request.url.chars().any(char::is_control) && !request.url.chars().any(char::is_whitespace),
+        !text.chars().any(char::is_control) && !text.chars().any(char::is_whitespace),
         "URL must not contain whitespace or control characters"
     );
-    let url = Url::parse(&request.url).context("invalid URL")?;
+    let url = Url::parse(text).context("invalid URL")?;
     ensure!(
         matches!(url.scheme(), "http" | "https") && url.host_str().is_some(),
         "URL must use HTTP or HTTPS and include a host"
     );
-    let authority = request
-        .url
+    let authority = text
         .split_once("://")
         .map(|(_, rest)| rest.split(['/', '?', '#']).next().unwrap_or_default())
         .unwrap_or_default();
@@ -366,6 +366,11 @@ fn validate_request(request: &DownloadRequest) -> Result<(Url, PathBuf)> {
         !authority.contains('@') && url.username().is_empty() && url.password().is_none(),
         "URL credentials are not allowed"
     );
+    Ok(url)
+}
+
+fn validate_request(request: &DownloadRequest) -> Result<(Url, PathBuf)> {
+    let url = check_url(&request.url)?;
     ensure!(
         request.destination.is_absolute(),
         "destination must be an absolute existing directory"

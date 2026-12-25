@@ -16,7 +16,7 @@ use std::{
 };
 
 /// The most frames a second that are decoded and drawn.
-const MAX_FPS: f32 = 30.0;
+pub const MAX_FPS: f32 = 30.0;
 
 /// What a file's picture is like.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -134,9 +134,37 @@ impl Stream {
         size: (u32, u32),
         wake: Arc<dyn Fn() + Send + Sync>,
     ) -> Result<Self> {
+        Self::spawn(path, info, from, size, None, wake)
+    }
+
+    /// The file over and over, without end: only `part` of the picture (left, top, width and
+    /// height, as shares of it), at `size`. Frame times run on from one round to the next.
+    pub fn start_loop(
+        path: &Path,
+        info: &VideoInfo,
+        part: [f32; 4],
+        size: (u32, u32),
+        wake: Arc<dyn Fn() + Send + Sync>,
+    ) -> Result<Self> {
+        Self::spawn(path, info, 0.0, size, Some(part), wake)
+    }
+
+    fn spawn(
+        path: &Path,
+        info: &VideoInfo,
+        from: f64,
+        size: (u32, u32),
+        looped: Option<[f32; 4]>,
+        wake: Arc<dyn Fn() + Send + Sync>,
+    ) -> Result<Self> {
         let full = path.canonicalize().context("find the video file")?;
         let fps = info.fps.clamp(1.0, MAX_FPS);
         let mut command = Command::new(crate::tools::ffmpeg_tool("ffmpeg"));
+        let mut crop = String::new();
+        if let Some([x, y, w, h]) = looped {
+            command.args(["-stream_loop", "-1"]);
+            crop = format!("crop=iw*{w:.5}:ih*{h:.5}:iw*{x:.5}:ih*{y:.5},");
+        }
         command
             .args(["-v", "quiet", "-nostdin", "-ss"])
             .arg(format!("{:.3}", from.max(0.0)))
@@ -145,7 +173,7 @@ impl Stream {
             .args(["-map", &format!("0:{}", info.index), "-an", "-sn", "-dn"])
             .arg("-vf")
             .arg(format!(
-                "fps={fps:.3},scale={}:{}:flags=fast_bilinear",
+                "{crop}fps={fps:.3},scale={}:{}:flags=fast_bilinear",
                 size.0, size.1
             ))
             .args(["-pix_fmt", "rgba", "-f", "rawvideo", "-"]);

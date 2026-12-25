@@ -33,6 +33,7 @@ mod listen;
 mod lyricview;
 mod m3u;
 mod mini;
+mod moving;
 mod open;
 mod photos;
 mod playing;
@@ -170,6 +171,8 @@ impl CoverSearch {
 
 enum Action {
     FindCover(Vec<i64>),
+    /// Opens the moving-cover window for these songs.
+    MovingCover(Vec<i64>),
     /// Play this track from the whole library, in sort order.
     StartLibrary(i64),
     /// Play a list from this row, in the order shown.
@@ -274,6 +277,7 @@ pub struct Skratch {
     pick_rx: Option<mpsc::Receiver<Result<Option<Vec<u8>>, String>>>,
     fill_open: bool,
     cover: Option<CoverSearch>,
+    moving: moving::Covers,
     fetch: Option<fetch::TagFetch>,
     logo: eframe::egui::TextureHandle,
     accent: Color32,
@@ -404,6 +408,7 @@ impl Skratch {
         let setup = (!state.setup_done).then(|| setup::Setup::new(false));
         let suggest = suggest::Suggest::new(wake.clone(), &data_dir);
         let photos = photos::Photos::new(&data_dir, wake.clone());
+        skratch::moving::sweep(&data_dir);
         let open = open::Open::new(inbox, &data_dir, wake.clone());
         let mut app = Self {
             service: service::Service::start(data_dir.clone(), wake.clone()),
@@ -460,6 +465,7 @@ impl Skratch {
             pick_rx: None,
             fill_open: false,
             cover: None,
+            moving: moving::Covers::default(),
             fetch: None,
             logo: style::load_logo(&cc.egui_ctx),
             accent: style::accent(),
@@ -756,6 +762,10 @@ impl Skratch {
                 self.open_cover(ids);
                 Ok(())
             }
+            Action::MovingCover(ids) => {
+                self.open_moving(ids);
+                Ok(())
+            }
             Action::Select(index) => {
                 self.state.queue.select(index);
                 self.start_current(0.0);
@@ -906,6 +916,7 @@ impl Skratch {
                         self.by_id.contains_key(&id)
                             || open::temp_index(id).is_some_and(|i| i < temps)
                     });
+                    self.forget_moving();
                     if self.loaded && self.state.queue.current_id().is_none() {
                         self.stop();
                     }
@@ -3116,6 +3127,7 @@ impl eframe::App for Skratch {
         });
         self.edit_window(ctx);
         self.cover_window(ctx);
+        self.moving_window(ctx);
         self.fill_window(ctx);
         self.titles_window(ctx);
         self.fetch_window(ctx);

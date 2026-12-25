@@ -394,6 +394,14 @@ pub struct SavedState {
     /// song and artist (stored inverted so that an old save gets the cleanup).
     pub download_keep_titles: bool,
     pub video: VideoSettings,
+    /// Songs' moving covers, by track id (see `skratch::moving`).
+    pub moving: std::collections::BTreeMap<i64, skratch::moving::Moving>,
+    /// Albums' moving covers. `None` is a save from before there were any (see `guess_albums`).
+    pub moving_albums: Option<Vec<skratch::moving::AlbumMoving>>,
+    /// Moving covers are not shown (stored inverted so that an old save shows them).
+    pub moving_off: bool,
+    /// The square saved last, offered again for the next song.
+    pub moving_last: Option<skratch::moving::Square>,
     /// Tracks start on a single click unless this is set.
     pub double_click: bool,
     /// Songs opened from outside (a drop, "Open with") join the queue instead of playing.

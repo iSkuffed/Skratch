@@ -998,6 +998,14 @@ impl Skratch {
                     done = true;
                 }
                 if ui
+                    .button("Moving Cover...")
+                    .on_hover_text("Use a short video loop as the cover of these songs on Now Playing")
+                    .clicked()
+                {
+                    self.action = Some(Action::MovingCover(ids.to_vec()));
+                    done = true;
+                }
+                if ui
                     .add_enabled(free && self.state.lyrics_online, egui::Button::new("Find Lyrics"))
                     .on_hover_text("Look up lyrics for every one of these songs in the background, using the services ticked in the settings. Turn on \"Look up lyrics online\" first.")
                     .clicked()

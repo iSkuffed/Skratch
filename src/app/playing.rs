@@ -310,6 +310,19 @@ impl Skratch {
 
             // the Video tab gives the whole page to the picture: no record, no cover
             let wide = panel_now == NowPanel::Video && self.videos.has_video(&track.path);
+            // a moving cover takes the cover's place; the record's label is smaller than the cover
+            let drawn = if self.now_playing_art() == crate::theme::Art::Cover {
+                2.0 * r
+            } else {
+                0.72 * r
+            };
+            let moving = if wide {
+                None
+            } else {
+                self.moving_cover(ui.ctx(), &track, drawn)
+            };
+            let still = art;
+            let art = moving.map(|(id, _)| id).or(art);
             if !wide {
                 // the cover as a poster on the right, fading out towards the record
                 let side = area.height() * 1.1;
@@ -391,13 +404,26 @@ impl Skratch {
                 if response.clicked() {
                     self.action = Some(Action::Pause);
                 }
+                response.context_menu(|ui| {
+                    if ui
+                        .add_enabled(
+                            track.id > 0,
+                            egui::Button::new("Moving Cover...")
+                                .wrap_mode(egui::TextWrapMode::Extend),
+                        )
+                        .clicked()
+                    {
+                        self.action = Some(Action::MovingCover(vec![track.id]));
+                        ui.close();
+                    }
+                });
                 if self.now_playing_art() == crate::theme::Art::Cover {
                     // the cover itself, as a large rounded square; no turntable
                     let round = (r * 0.06).max(8.0);
                     if self.state.look.depth {
                         style::shadow(ui.painter(), hit, round);
                     }
-                    match art {
+                    match still {
                         Some(id) => {
                             egui::Image::new((id, hit.size()))
                                 .corner_radius(round)
@@ -408,6 +434,13 @@ impl Skratch {
                             hit,
                             &format!("{}{}", track.artist, track.album),
                         ),
+                    }
+                    // the moving cover fades in over the still one
+                    if let Some((id, mix)) = moving {
+                        egui::Image::new((id, hit.size()))
+                            .corner_radius(round)
+                            .tint(egui::Color32::WHITE.gamma_multiply(mix))
+                            .paint_at(ui, hit);
                     }
                     if let Some(old) = old_art.filter(|_| art_mix < 1.0) {
                         egui::Image::new((old, hit.size()))
