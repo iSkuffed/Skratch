@@ -233,7 +233,10 @@ impl Skratch {
         if self.state.suggest_off || self.suggest.paused() {
             return;
         }
-        let playing = self.current().filter(|t| suggest::wanted(t, now)).cloned();
+        let playing = self
+            .current()
+            .filter(|t| t.id > 0 && suggest::wanted(t, now))
+            .cloned();
         if let Some(track) = playing.filter(|t| !self.suggest.asked.contains(&t.id)) {
             self.look_up(track);
         }

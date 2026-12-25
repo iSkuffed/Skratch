@@ -252,7 +252,7 @@ impl Skratch {
             && self.listen.sleep != Some(Sleep::EndOfSong))
         .then(|| self.state.queue.peek_next())
         .flatten();
-        let path = want.and_then(|id| Some(self.tracks[*self.by_id.get(&id)?].path.clone()));
+        let path = want.and_then(|id| Some(self.track(id)?.path.clone()));
         if (want != self.listen.preloaded || path != self.listen.preloaded_path)
             && let Some(player) = self.player.as_mut()
         {
@@ -273,7 +273,8 @@ impl Skratch {
     /// The song has been listened to enough to count: bump its play count and, when asked to,
     /// save the lyrics Skratch holds for it into the file.
     fn played_through(&mut self) {
-        let Some(track) = self.current().cloned() else {
+        // a temporary track is not in the library, so there is nothing to count
+        let Some(track) = self.current().filter(|t| t.id > 0).cloned() else {
             return;
         };
         let when = now_secs();
@@ -283,7 +284,7 @@ impl Skratch {
         }
         self.command(Command::Played(track.id, when));
         if self.state.show != Show::All
-            || matches!(self.sort, super::Sort::Recent | super::Sort::Plays)
+            || matches!(self.state.sort, super::Sort::Recent | super::Sort::Plays)
         {
             self.rebuild();
         }

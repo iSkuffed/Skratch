@@ -1227,6 +1227,44 @@ fn remove_if_stale(path: &Path) {
     }
 }
 
+/// A song that is not in the library, read the way a scan would but only to be played: nothing is
+/// stored, and the small cover (its own, else the folder's) goes to `art_dir`. `id` is left 0.
+pub fn read_loose(path: &Path, art_dir: &Path) -> Track {
+    let mut parsed = parse_audio(path).unwrap_or_else(|_| fallback_metadata(path));
+    let art = parsed
+        .embedded_art
+        .take()
+        .or_else(|| {
+            let folder = path.parent()?;
+            cover_candidates(folder)
+                .iter()
+                .find_map(|p| fs::read(p).ok())
+        })
+        .and_then(|bytes| make_artwork(&bytes, String::new()).ok().flatten())
+        .and_then(|art| {
+            let mut hasher = std::hash::DefaultHasher::new();
+            std::hash::Hash::hash(path, &mut hasher);
+            let png = art_dir.join(format!("{:x}.png", std::hash::Hasher::finish(&hasher)));
+            fs::create_dir_all(art_dir).ok()?;
+            fs::write(&png, art.png).ok()?;
+            Some(png)
+        });
+    Track {
+        path: path.to_owned(),
+        title: nonempty(parsed.title, filename_title(path)),
+        artist: parsed.artist,
+        album: parsed.album,
+        album_artist: parsed.album_artist,
+        genre: parsed.genre,
+        year: parsed.year,
+        track_number: parsed.track_number,
+        disc_number: parsed.disc_number,
+        duration: parsed.duration,
+        artwork: art,
+        ..Default::default()
+    }
+}
+
 /// The full-size picture behind the small copy at `thumbnail`, for the big cover on Now
 /// playing. Same order as a scan: a cover picked online, the song's own, then the folder's.
 pub fn full_cover(thumbnail: &Path, track: &Path) -> Option<Vec<u8>> {
@@ -1317,7 +1355,7 @@ fn store_artwork(
     Ok((path, artwork.source, artwork.size, artwork.modified_ns))
 }
 
-fn is_audio_file(path: &Path) -> bool {
+pub fn is_audio_file(path: &Path) -> bool {
     path.extension()
         .and_then(OsStr::to_str)
         .is_some_and(|extension| {

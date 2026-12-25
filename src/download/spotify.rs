@@ -22,7 +22,10 @@ use url::Url;
 pub fn is_link(url: &str) -> bool {
     Url::parse(url)
         .ok()
-        .and_then(|url| url.host_str().map(|host| host.eq_ignore_ascii_case("open.spotify.com")))
+        .and_then(|url| {
+            url.host_str()
+                .map(|host| host.eq_ignore_ascii_case("open.spotify.com"))
+        })
         .unwrap_or(false)
 }
 
@@ -49,7 +52,11 @@ fn stem(song: &Value) -> String {
         .flatten()
         .filter_map(Value::as_str)
         .collect();
-    format!("{} - {}", artists.join(", "), song["name"].as_str().unwrap_or_default())
+    format!(
+        "{} - {}",
+        artists.join(", "),
+        song["name"].as_str().unwrap_or_default()
+    )
 }
 
 /// Letters and digits only, so names compare equal whatever spotDL did to the punctuation.
@@ -88,7 +95,11 @@ pub(super) fn run(
     events.log("Reading the Spotify link...".into());
     let list = stage.join("list.spotdl");
     let mut command = Command::new(&spotdl);
-    command.arg("save").arg(url.as_str()).arg("--save-file").arg(&list);
+    command
+        .arg("save")
+        .arg(url.as_str())
+        .arg("--save-file")
+        .arg(&list);
     let (_, tail) = run_command(command, &control, &mut |_| {})?;
     ensure!(!control.is_cancelled(), "download cancelled");
     let mut songs: Vec<Value> = fs::read_to_string(&list)
@@ -96,12 +107,20 @@ pub(super) fn run(
         .and_then(|text| serde_json::from_str(&text).ok())
         .with_context(|| format!("spotDL could not read the link: {}", last_line(&tail)))?;
     ensure!(!songs.is_empty(), "the Spotify link has no songs");
-    let title = songs[0]["list_name"].as_str().unwrap_or_default().to_owned();
+    let title = songs[0]["list_name"]
+        .as_str()
+        .unwrap_or_default()
+        .to_owned();
     if !collection {
         songs.truncate(1);
     }
     let stems: Vec<String> = songs.iter().map(stem).collect();
-    let known: HashSet<String> = request.skip.iter().flatten().map(|name| norm(name)).collect();
+    let known: HashSet<String> = request
+        .skip
+        .iter()
+        .flatten()
+        .map(|name| norm(name))
+        .collect();
     let wanted: Vec<&Value> = songs
         .iter()
         .zip(&stems)
@@ -195,7 +214,10 @@ impl Live {
             .map(|entry| entry.path())
             .find(|path| {
                 playable_audio_path(path)
-                    && path.file_stem().and_then(|s| s.to_str()).is_some_and(|s| norm(s) == key)
+                    && path
+                        .file_stem()
+                        .and_then(|s| s.to_str())
+                        .is_some_and(|s| norm(s) == key)
             });
         if let Some(path) = found {
             self.file(&path);
@@ -226,11 +248,22 @@ impl Live {
             return;
         }
         let moved = staged_output(path, &self.stage).and_then(|output| {
-            let name = output.file_name().context("download output has no filename")?.to_owned();
+            let name = output
+                .file_name()
+                .context("download output has no filename")?
+                .to_owned();
             let target = self.destination.join(&name);
             // the same song is already there
-            let target = if target.exists() { target } else { publish(&output, &self.destination, &name)? };
-            let stem = output.file_stem().and_then(|s| s.to_str()).unwrap_or_default().to_owned();
+            let target = if target.exists() {
+                target
+            } else {
+                publish(&output, &self.destination, &name)?
+            };
+            let stem = output
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or_default()
+                .to_owned();
             Ok((stem, target))
         });
         match moved {
@@ -262,7 +295,9 @@ fn run_command(
         .stdout(writer.try_clone()?)
         .stderr(writer);
     configure_process_group(&mut command);
-    let mut child = command.spawn().with_context(|| format!("start {program}"))?;
+    let mut child = command
+        .spawn()
+        .with_context(|| format!("start {program}"))?;
     // the command still holds the writing ends, and the output only ends once they are closed
     drop(command);
     control.set_process_group(i32::try_from(child.id()).context("spotDL process id")?);
@@ -273,7 +308,11 @@ fn run_command(
     for line in BufReader::new(reader).split(b'\n').map_while(Result::ok) {
         let text = String::from_utf8_lossy(&line);
         // progress bars redraw with carriage returns; the last piece is the current one
-        let Some(text) = text.rsplit('\r').map(str::trim).find(|part| !part.is_empty()) else {
+        let Some(text) = text
+            .rsplit('\r')
+            .map(str::trim)
+            .find(|part| !part.is_empty())
+        else {
             continue;
         };
         let text = bounded_text(text.to_owned(), MAX_LOG_LINE_BYTES);
@@ -327,25 +366,39 @@ mod tests {
 
     #[test]
     fn spotify_links_are_told_apart() {
-        assert!(is_link("https://open.spotify.com/playlist/37i9dQZF1DXcBWIGoYBM5M?si=x"));
+        assert!(is_link(
+            "https://open.spotify.com/playlist/37i9dQZF1DXcBWIGoYBM5M?si=x"
+        ));
         assert!(!is_link("https://www.youtube.com/watch?v=abc"));
         assert!(!is_link("https://open.spotify.com.evil.example/track/1"));
-        assert!(is_track("https://open.spotify.com/track/4cOdK2wGLETKBW3PvgPWqT"));
-        assert!(is_track("https://open.spotify.com/intl-de/track/4cOdK2wGLETKBW3PvgPWqT"));
-        assert!(!is_track("https://open.spotify.com/album/6eUW0wxWtzkFdaEFsTJto6"));
+        assert!(is_track(
+            "https://open.spotify.com/track/4cOdK2wGLETKBW3PvgPWqT"
+        ));
+        assert!(is_track(
+            "https://open.spotify.com/intl-de/track/4cOdK2wGLETKBW3PvgPWqT"
+        ));
+        assert!(!is_track(
+            "https://open.spotify.com/album/6eUW0wxWtzkFdaEFsTJto6"
+        ));
     }
 
     #[test]
     fn names_match_whatever_happens_to_the_punctuation() {
-        let song: Value = serde_json::json!({"artists": ["AC/DC", "Other"], "name": "Back In Black"});
+        let song: Value =
+            serde_json::json!({"artists": ["AC/DC", "Other"], "name": "Back In Black"});
         assert_eq!(stem(&song), "AC/DC, Other - Back In Black");
-        assert_eq!(norm("AC/DC, Other - Back In Black"), norm("AC DC, Other - back in black"));
+        assert_eq!(
+            norm("AC/DC, Other - Back In Black"),
+            norm("AC DC, Other - back in black")
+        );
     }
 
     #[test]
     fn spotdl_output_lines_are_read() {
         assert_eq!(
-            downloaded_name("Downloaded \"Rick Astley - Slipping Away\": https://music.youtube.com/watch?v=0125n60K-z8"),
+            downloaded_name(
+                "Downloaded \"Rick Astley - Slipping Away\": https://music.youtube.com/watch?v=0125n60K-z8"
+            ),
             Some("Rick Astley - Slipping Away")
         );
         assert_eq!(downloaded_name("Rick Astley - Slipping Away: Done"), None);

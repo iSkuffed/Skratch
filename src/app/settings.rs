@@ -270,6 +270,14 @@ static SETTINGS: &[Setting] = &[
         |s, on| s.gapless_off = !on,
     ),
     control(
+        "Dropped songs",
+        "What happens to songs dropped on the window or opened with Skratch: play now, or go to the end of the queue.",
+        Group::Playback,
+        SIDEBAR | PAGE,
+        Skratch::drop_picker,
+        Fit::Beside,
+    ),
+    control(
         "Fade between songs",
         "Each song fades out at its end and the next fades in. It dips and returns rather than overlapping two songs.",
         Group::Playback,

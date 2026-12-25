@@ -62,6 +62,15 @@ fn main() -> anyhow::Result<()> {
         skratch::tools::install_from_args(&data_dir, &args[1..]);
         return Ok(());
     }
+    // songs named on the command line open here, or in the copy already running on this data folder
+    let inbox = skratch::open::Inbox::claim(&data_dir);
+    if !args.is_empty() {
+        match inbox.send(&args) {
+            Ok(()) if inbox.handed_over() => return Ok(()),
+            Ok(()) => {}
+            Err(error) => eprintln!("Cannot open {}: {error}", args.join(" ")),
+        }
+    }
     let viewport = eframe::egui::ViewportBuilder::default()
         .with_inner_size([1360.0, 860.0])
         .with_min_inner_size([900.0, 600.0])
@@ -83,7 +92,7 @@ fn main() -> anyhow::Result<()> {
         options,
         Box::new({
             let data_dir = data_dir.clone();
-            move |cc| Ok(Box::new(app::Shell::new(cc, data_dir)))
+            move |cc| Ok(Box::new(app::Shell::new(cc, data_dir, inbox)))
         }),
     )
     .map_err(|e| anyhow::anyhow!("the window could not open: {e}"));

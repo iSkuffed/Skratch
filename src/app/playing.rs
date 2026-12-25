@@ -1716,8 +1716,8 @@ impl Skratch {
                 .ids
                 .iter()
                 .enumerate()
-                .filter_map(|(q, id)| self.by_id.get(id).map(|i| (*i, Some(q), 0)))
-                .filter(|(i, ..)| matches_query(&self.tracks[*i], &query))
+                .filter_map(|(q, id)| self.row_of(*id).map(|i| (i, Some(q), 0)))
+                .filter(|(i, ..)| matches_query(self.row_track(*i), &query))
                 .collect()
         } else {
             match &self.state.source {
@@ -1739,7 +1739,7 @@ impl Skratch {
                 }
             }
         };
-        self.list_ids = rows.iter().map(|(i, ..)| self.tracks[*i].id).collect();
+        self.list_ids = rows.iter().map(|(i, ..)| self.row_track(*i).id).collect();
         if rows.is_empty() {
             let nothing = match (!self.search.is_empty(), up_next) {
                 (true, _) => "Nothing matches.",
@@ -1764,7 +1764,7 @@ impl Skratch {
             self.listed = current;
             let at = rows
                 .iter()
-                .position(|(i, ..)| Some(self.tracks[*i].id) == current);
+                .position(|(i, ..)| Some(self.row_track(*i).id) == current);
             if let (false, Some(at)) = (stay, at) {
                 let stride = 40.0 + ui.spacing().item_spacing.y;
                 let centred = at as f32 * stride + stride / 2.0 - bounds.height() / 2.0;

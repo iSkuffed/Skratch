@@ -329,6 +329,47 @@ impl Show {
     }
 }
 
+/// How the library lists are ordered.
+#[derive(Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Sort {
+    #[default]
+    Album,
+    Artist,
+    Title,
+    Year,
+    Filename,
+    /// Most recently played first (with `descending` on).
+    Recent,
+    Plays,
+    Rating,
+}
+
+impl Sort {
+    pub const ALL: [Self; 8] = [
+        Self::Album,
+        Self::Artist,
+        Self::Title,
+        Self::Year,
+        Self::Filename,
+        Self::Recent,
+        Self::Plays,
+        Self::Rating,
+    ];
+
+    pub fn title(self) -> &'static str {
+        match self {
+            Self::Album => "Album / Track",
+            Self::Artist => "Artist",
+            Self::Title => "Title",
+            Self::Year => "Year",
+            Self::Filename => "Filename",
+            Self::Recent => "Recently Played",
+            Self::Plays => "Most Played",
+            Self::Rating => "Top Rated",
+        }
+    }
+}
+
 #[derive(Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct SavedState {
@@ -355,6 +396,8 @@ pub struct SavedState {
     pub video: VideoSettings,
     /// Tracks start on a single click unless this is set.
     pub double_click: bool,
+    /// Songs opened from outside (a drop, "Open with") join the queue instead of playing.
+    pub drop_queue: bool,
     /// Filename pattern for "Fix tags from filenames"; blank means the default.
     pub tag_pattern: String,
     /// "Also save into the audio file" in the online cover search; off unless chosen.
@@ -395,6 +438,9 @@ pub struct SavedState {
     pub fade_secs: u8,
     /// Which tracks the library lists show.
     pub show: Show,
+    /// The library lists' order, and whether it runs high to low.
+    pub sort: Sort,
+    pub descending: bool,
     pub lyric_style: LyricStyle,
     pub effects: Effects,
     pub visualizer: Visualizer,
@@ -533,6 +579,17 @@ mod tests {
         fs::write(&path, b"invalid json").unwrap();
         assert!(SavedState::load(&path).is_err());
         assert_eq!(fs::read(&path).unwrap(), b"invalid json");
+    }
+
+    #[test]
+    fn the_sort_is_remembered_and_an_old_save_gets_the_default() {
+        let mut state = SavedState::default();
+        (state.sort, state.descending) = (Sort::Plays, true);
+        let json = serde_json::to_string(&state).unwrap();
+        let back: SavedState = serde_json::from_str(&json).unwrap();
+        assert!(back.sort == Sort::Plays && back.descending);
+        let old: SavedState = serde_json::from_str(r#"{"volume": 50.0}"#).unwrap();
+        assert!(old.sort == Sort::Album && !old.descending);
     }
 
     #[test]

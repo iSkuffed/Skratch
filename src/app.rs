@@ -1,7 +1,7 @@
 use crate::{
     artwork::Artwork,
     service::{self, Command, Event},
-    state::{NowPanel, Playlist, SavedState, Show, Source},
+    state::{NowPanel, Playlist, SavedState, Show, Sort, Source},
     style::{self, Icon},
 };
 use eframe::egui::{self, Color32, CornerRadius, Frame, Margin, RichText};
@@ -28,6 +28,7 @@ use std::{
 mod fetch;
 mod listen;
 mod lyricview;
+mod open;
 mod photos;
 mod playing;
 mod settings;
@@ -96,32 +97,6 @@ impl View {
             Self::Tidy => "Tidy up",
             Self::Settings => "Settings",
             Self::Playlist(_) => "Playlist",
-        }
-    }
-}
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Sort {
-    Album,
-    Artist,
-    Title,
-    Year,
-    Filename,
-    /// Most recently played first (with Descending on).
-    Recent,
-    Plays,
-    Rating,
-}
-impl Sort {
-    fn title(self) -> &'static str {
-        match self {
-            Self::Album => "Album / track",
-            Self::Artist => "Artist",
-            Self::Title => "Title",
-            Self::Year => "Year",
-            Self::Filename => "Filename",
-            Self::Recent => "Last played",
-            Self::Plays => "Play count",
-            Self::Rating => "Rating",
         }
     }
 }
@@ -247,8 +222,6 @@ pub struct Skratch {
     view: View,
     /// The page Settings was opened from.
     before_settings: View,
-    sort: Sort,
-    descending: bool,
     search: String,
     filtered: Vec<usize>,
     /// The ids of `filtered`, made when it is, as the track list needs them every frame.
@@ -367,10 +340,16 @@ pub struct Skratch {
     /// Files taken out of Skratch (kept on the disk, skipped by scans).
     excluded: Vec<PathBuf>,
     updates: updates::Updates,
+    /// Songs from outside the library (drops, the command line, a second launch).
+    open: open::Open,
 }
 
 impl Skratch {
-    pub fn new(cc: &eframe::CreationContext<'_>, data_dir: PathBuf) -> Self {
+    pub fn new(
+        cc: &eframe::CreationContext<'_>,
+        data_dir: PathBuf,
+        inbox: skratch::open::Inbox,
+    ) -> Self {
         let ctx = cc.egui_ctx.clone();
         let wake: Arc<dyn Fn() + Send + Sync> = Arc::new(move || ctx.request_repaint());
         style::apply(&cc.egui_ctx, style::accent(), style::panel());
@@ -417,6 +396,7 @@ impl Skratch {
         let setup = (!state.setup_done).then(|| setup::Setup::new(false));
         let suggest = suggest::Suggest::new(wake.clone(), &data_dir);
         let photos = photos::Photos::new(&data_dir, wake.clone());
+        let open = open::Open::new(inbox, &data_dir, wake.clone());
         let mut app = Self {
             service: service::Service::start(data_dir.clone(), wake.clone()),
             tracks: Vec::new(),
@@ -444,8 +424,6 @@ impl Skratch {
             duration: 0.0,
             view: View::Tracks,
             before_settings: View::Tracks,
-            sort: Sort::Album,
-            descending: false,
             search: String::new(),
             filtered: Vec::new(),
             filtered_ids: Vec::new(),
@@ -521,6 +499,7 @@ impl Skratch {
             suggest,
             excluded: Vec::new(),
             updates: Default::default(),
+            open,
         };
         app.refresh_tools();
         app.start_themes();
@@ -540,11 +519,7 @@ impl Skratch {
     }
 
     fn current(&self) -> Option<&Track> {
-        self.state
-            .queue
-            .current_id()
-            .and_then(|id| self.by_id.get(&id))
-            .map(|i| &self.tracks[*i])
+        self.state.queue.current_id().and_then(|id| self.track(id))
     }
 
     fn message(&mut self, text: String) {
@@ -557,6 +532,10 @@ impl Skratch {
     }
 
     fn command(&mut self, command: Command) {
+        // temporary tracks are not the library's: nothing about them goes to it
+        let Some(command) = command.without_temporary() else {
+            return;
+        };
         if self.service.commands.send(command).is_err() {
             self.message("The library worker has stopped. Restart Skratch to retry.".into());
         }
@@ -569,7 +548,7 @@ impl Skratch {
             .iter()
             .map(|&i| {
                 let t = &self.tracks[i];
-                let (first, second) = match self.sort {
+                let (first, second) = match self.state.sort {
                     Sort::Album => (t.album.to_lowercase(), t.album_artist.to_lowercase()),
                     Sort::Artist => (t.artist.to_lowercase(), t.album.to_lowercase()),
                     Sort::Title => (t.title.to_lowercase(), String::new()),
@@ -584,7 +563,7 @@ impl Skratch {
         keyed.sort_by(|(a, a1, a2), (b, b1, b2)| {
             let a = &self.tracks[*a];
             let b = &self.tracks[*b];
-            let cmp = match self.sort {
+            let cmp = match self.state.sort {
                 Sort::Album | Sort::Artist => a1.cmp(b1).then_with(|| a2.cmp(b2)),
                 Sort::Title => a1.cmp(b1),
                 Sort::Year => a.year.cmp(&b.year).then_with(|| a1.cmp(b1)),
@@ -596,7 +575,11 @@ impl Skratch {
             .then_with(|| a.disc_number.cmp(&b.disc_number))
             .then_with(|| a.track_number.cmp(&b.track_number))
             .then_with(|| a.path.cmp(&b.path));
-            if self.descending { cmp.reverse() } else { cmp }
+            if self.state.descending {
+                cmp.reverse()
+            } else {
+                cmp
+            }
         });
         for (slot, (i, ..)) in indices.iter_mut().zip(keyed) {
             *slot = i;
@@ -685,6 +668,9 @@ impl Skratch {
                 .copied()
                 .unwrap_or(usize::MAX)
         });
+        if self.state.sort == Sort::Plays {
+            by_total_plays(&mut self.groups, &self.tracks, self.state.descending);
+        }
         self.selected_group = selected.and_then(|key| {
             self.groups.iter().position(|g| {
                 (g.name.to_lowercase(), g.subtitle.to_lowercase())
@@ -938,11 +924,16 @@ impl Skratch {
                         .enumerate()
                         .map(|(i, t)| (t.id, i))
                         .collect();
-                    self.state.queue.retain(|id| self.by_id.contains_key(&id));
+                    let temps = self.open.temps.len();
+                    self.state.queue.retain(|id| {
+                        self.by_id.contains_key(&id)
+                            || open::temp_index(id).is_some_and(|i| i < temps)
+                    });
                     if self.loaded && self.state.queue.current_id().is_none() {
                         self.stop();
                     }
                     self.rebuild();
+                    self.open_early();
                 }
             }
         }
@@ -1122,6 +1113,7 @@ impl Skratch {
                 }
                 MediaCommand::SeekTo(seconds) => self.perform(Action::Seek(seconds)),
                 MediaCommand::SetVolume(volume) => self.perform(Action::Volume(volume)),
+                MediaCommand::Open(uri) => self.open_args(vec![uri]),
                 MediaCommand::Raise => ctx.send_viewport_cmd(egui::ViewportCommand::Focus),
                 MediaCommand::Quit => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
                 _ => {}
@@ -1149,13 +1141,14 @@ impl Skratch {
             self.save();
             self.last_save = Instant::now();
         }
+        self.open_poll(ctx);
         self.playback_tick(ctx);
         self.suggest_tick(ctx);
         changed
     }
 
     fn save(&mut self) {
-        if let Err(e) = self.state.save_changed(&self.state_path, &mut self.saved) {
+        if let Err(e) = self.save_kept() {
             self.message(format!("Cannot save playback state: {e:#}"));
         }
     }
@@ -1484,6 +1477,7 @@ impl Skratch {
             self.theme_applied = generation;
             ctx.request_repaint();
         }
+        style::fit(ctx);
         if self.spin_speed > 0.005
             || (self.arm - lowered).abs() > 0.002
             || self.arm_velocity.abs() > 0.002
@@ -2030,7 +2024,8 @@ impl Skratch {
     fn add_to_playlist(&mut self, p: usize, ids: &[i64]) {
         if let Some(list) = self.state.playlists.get_mut(p) {
             for id in ids {
-                if !list.ids.contains(id) {
+                // never a temporary track: playlists are saved
+                if *id > 0 && !list.ids.contains(id) {
                     list.ids.push(*id);
                 }
             }
@@ -2160,6 +2155,8 @@ impl Skratch {
     }
 
     fn track_actions(&mut self, ui: &mut egui::Ui, ids: &[i64], menu: bool) {
+        // what these do is for the library's songs, not the temporary ones
+        let ids: &[i64] = &ids.iter().copied().filter(|id| *id > 0).collect::<Vec<_>>();
         let some = !ids.is_empty();
         // the dialogs below work on the selection, so make it exactly these tracks
         let select = |this: &mut Self| {
@@ -2425,7 +2422,7 @@ impl Skratch {
         context_index: usize,
     ) {
         const HEIGHT: f32 = 40.0;
-        let track = &self.tracks[index];
+        let track = open::row(&self.tracks, &self.open.temps, index);
         let id = track.id;
         let selected = self.state.queue.current_id() == Some(id);
         let (rect, response) = ui.allocate_exact_size(
@@ -2675,6 +2672,7 @@ impl Skratch {
             ui.horizontal(|ui| {
                 ui.heading(self.view.title());
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if self.view == View::Queue { return; } // the queue is not searched
                     let search = ui.add(egui::TextEdit::singleline(&mut self.search).id(SEARCH_ID.into()).hint_text("Search your music  (Ctrl+F)").desired_width(280.0));
                     if search.changed() { self.rebuild(); }
                     // egui drops focus on Escape before the widget is shown, so it is `lost_focus` here
@@ -2684,22 +2682,25 @@ impl Skratch {
                     }
                 });
             });
-            let old = (self.sort, self.descending);
+            let old = (self.state.sort, self.state.descending);
             ui.horizontal(|ui| {
-                egui::ComboBox::from_id_salt("sort").selected_text(self.sort.title()).show_ui(ui, |ui| {
-                    for sort in [Sort::Album, Sort::Artist, Sort::Title, Sort::Year, Sort::Filename, Sort::Recent, Sort::Plays, Sort::Rating] { ui.selectable_value(&mut self.sort, sort, sort.title()); }
-                });
-                // newest, most played and best rated first is what these are for
-                if old.0 != self.sort && matches!(self.sort, Sort::Recent | Sort::Plays | Sort::Rating) { self.descending = true; }
-                let shown = self.state.show;
-                egui::ComboBox::from_id_salt("show").selected_text(shown.title()).show_ui(ui, |ui| {
-                    for show in Show::ALL { ui.selectable_value(&mut self.state.show, show, show.title()); }
-                });
-                if shown != self.state.show { self.rebuild(); }
-                style::checkbox(ui, &mut self.descending, "Descending");
+                if self.view != View::Queue { // the queue is played in its own order, unfiltered
+                    egui::ComboBox::from_id_salt("sort").selected_text(format!("Sort: {}", self.state.sort.title())).show_ui(ui, |ui| {
+                        for sort in Sort::ALL { ui.selectable_value(&mut self.state.sort, sort, sort.title()); }
+                    });
+                    // newest, most played and best rated first; everything else from A
+                    if old.0 != self.state.sort { self.state.descending = matches!(self.state.sort, Sort::Recent | Sort::Plays | Sort::Rating); }
+                    let (arrow, tip) = if self.state.descending { ("⬇", "Descending. Click for ascending.") } else { ("⬆", "Ascending. Click for descending.") };
+                    if ui.button(arrow).on_hover_text(tip).clicked() { self.state.descending = !self.state.descending; }
+                    let shown = self.state.show;
+                    egui::ComboBox::from_id_salt("show").selected_text(shown.title()).show_ui(ui, |ui| {
+                        for show in Show::ALL { ui.selectable_value(&mut self.state.show, show, show.title()); }
+                    });
+                    if shown != self.state.show { self.rebuild(); }
+                }
                 ui.label(RichText::new(if self.state.double_click { "Double-click a track to play. Right-click for queue options." } else { "Click a track to play. Right-click for queue options." }).small().weak());
             });
-            if old != (self.sort, self.descending) { self.rebuild(); }
+            if old != (self.state.sort, self.state.descending) { self.rebuild(); }
             ui.separator();
             if self.tracks.is_empty() {
                 ui.add_space(65.0); ui.heading("Start with a music folder");
@@ -2713,7 +2714,7 @@ impl Skratch {
                     if ui.button("Clear queue").clicked() { self.stop(); self.state.queue.start(Vec::new(), 0); }
                 });
                 self.select_bar(ui, self.state.queue.ids.clone());
-                let indices: Vec<(usize, usize)> = self.state.queue.ids.iter().enumerate().filter_map(|(q, id)| self.by_id.get(id).map(|i| (q, *i))).collect();
+                let indices: Vec<(usize, usize)> = self.state.queue.ids.iter().enumerate().filter_map(|(q, id)| self.row_of(*id).map(|i| (q, i))).collect();
                 style::scroll().id_salt("queue").show_rows(ui, 40.0, indices.len(), |ui, range| {
                     for r in range { let (q, i) = indices[r]; self.track_row(ui, i, Some(q), 0); }
                 });
@@ -3136,10 +3137,8 @@ impl Skratch {
                 {
                     let saved = self.download_list.as_ref().map_or(0, |l| l.paths.len());
                     ui.label(
-                        RichText::new(format!(
-                            "Track {item} of {total} \u{b7} {saved} saved"
-                        ))
-                        .strong(),
+                        RichText::new(format!("Track {item} of {total} \u{b7} {saved} saved"))
+                            .strong(),
                     );
                 }
                 ui.add(egui::Label::new(&self.download_status).wrap());
@@ -3160,7 +3159,8 @@ impl Skratch {
             });
         } else {
             ui.add_space(8.0);
-            egui::CollapsingHeader::new("Download details").show(ui, |ui| self.download_log_view(ui));
+            egui::CollapsingHeader::new("Download details")
+                .show(ui, |ui| self.download_log_view(ui));
         }
     }
 
@@ -3524,7 +3524,7 @@ impl eframe::App for Skratch {
                     self.state.now_panel = NowPanel::Library;
                     self.listed = None;
                 }
-            } else if matches!(self.view, View::Downloads | View::Settings) {
+            } else if matches!(self.view, View::Queue | View::Downloads | View::Settings) {
                 self.view = View::Tracks;
                 self.selected_group = None;
                 self.rebuild();
@@ -3640,6 +3640,7 @@ impl eframe::App for Skratch {
         self.titles_window(ctx);
         self.fetch_window(ctx);
         self.setup_window(ctx);
+        self.open_ui(ctx);
         style::resize_edges(ctx);
         if let Some(action) = self.action.take() {
             self.perform(action);
@@ -3757,6 +3758,24 @@ pub(crate) fn time(seconds: f64) -> String {
     }
 }
 
+/// Orders albums or artists by all the plays of their songs, not their best song's; groups with
+/// equal totals keep their order.
+fn by_total_plays(groups: &mut [Group], tracks: &[Track], descending: bool) {
+    let total = |g: &Group| {
+        g.indices
+            .iter()
+            .map(|&i| u64::from(tracks[i].plays))
+            .sum::<u64>()
+    };
+    groups.sort_by(|a, b| {
+        if descending {
+            total(b).cmp(&total(a))
+        } else {
+            total(a).cmp(&total(b))
+        }
+    });
+}
+
 /// The native window handle Windows needs for media keys and the volume overlay.
 #[cfg(windows)]
 fn window_handle(cc: &eframe::CreationContext<'_>) -> Option<*mut std::ffi::c_void> {
@@ -3770,4 +3789,31 @@ fn window_handle(cc: &eframe::CreationContext<'_>) -> Option<*mut std::ffi::c_vo
 #[cfg(not(windows))]
 fn window_handle(_: &eframe::CreationContext<'_>) -> Option<*mut std::ffi::c_void> {
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn groups_rank_by_total_plays_not_their_best_song() {
+        let plays = [9, 0, 4, 4, 4];
+        let tracks: Vec<Track> = plays
+            .iter()
+            .map(|&plays| Track {
+                plays,
+                ..Default::default()
+            })
+            .collect();
+        let group = |name: &str, indices: Vec<usize>| Group {
+            name: name.into(),
+            subtitle: String::new(),
+            indices,
+        };
+        let mut groups = vec![group("one hit", vec![0, 1]), group("steady", vec![2, 3, 4])];
+        by_total_plays(&mut groups, &tracks, true);
+        assert_eq!(groups[0].name, "steady"); // 12 plays beat 9
+        by_total_plays(&mut groups, &tracks, false);
+        assert_eq!(groups[0].name, "one hit");
+    }
 }

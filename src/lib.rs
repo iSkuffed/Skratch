@@ -11,6 +11,7 @@ pub mod lyrics;
 pub mod media;
 pub mod model;
 pub mod online;
+pub mod open;
 pub mod player;
 pub mod queue;
 pub mod rhyme;

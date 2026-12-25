@@ -1,6 +1,6 @@
 //! The welcome / setup page: music folder, mpv and the optional download tools.
-use super::{Skratch, View};
 use super::settings::{card, divider, row};
+use super::{Skratch, View};
 use crate::{state::SettingsPage, style};
 use eframe::egui::{self, Color32, CornerRadius, RichText};
 use skratch::tools::{self, Found, Msg, Status, Step};
@@ -69,7 +69,11 @@ fn version_note(found: Option<&Found>, ours: bool) -> String {
         };
     };
     if found.update_available() {
-        let how = if ours { "" } else { " Yours came with your system, so update it there." };
+        let how = if ours {
+            ""
+        } else {
+            " Yours came with your system, so update it there."
+        };
         format!(" Version {installed}; {latest} is out.{how}")
     } else {
         format!(" Version {installed}, the newest.")
@@ -456,7 +460,10 @@ impl Skratch {
                     check = true;
                 }
                 if ui
-                    .add_enabled(tools::can_install_mpv() && !busy, egui::Button::new("Install mpv"))
+                    .add_enabled(
+                        tools::can_install_mpv() && !busy,
+                        egui::Button::new("Install mpv"),
+                    )
                     .on_hover_text(if cfg!(windows) {
                         "Downloads mpv into Skratch's own folder. Nothing else on your PC changes."
                     } else {
@@ -480,11 +487,12 @@ impl Skratch {
                     version_note(found.as_ref(), tools.yt_dlp_managed)
                 ),
                 |ui| {
-                    let (text, step) = match (have, found.as_ref().is_some_and(Found::update_available)) {
-                        (false, _) => ("Get yt-dlp", Step::YtDlp),
-                        (true, true) if tools.yt_dlp_managed => ("Update", Step::UpdateYtDlp),
-                        _ => return, // one from your system is left to your system
-                    };
+                    let (text, step) =
+                        match (have, found.as_ref().is_some_and(Found::update_available)) {
+                            (false, _) => ("Get yt-dlp", Step::YtDlp),
+                            (true, true) if tools.yt_dlp_managed => ("Update", Step::UpdateYtDlp),
+                            _ => return, // one from your system is left to your system
+                        };
                     if ui.add_enabled(!busy, egui::Button::new(text)).clicked() {
                         job = Some(vec![step]);
                     }
@@ -522,11 +530,12 @@ impl Skratch {
                     version_note(found.as_ref(), tools.spotdl_managed)
                 ),
                 |ui| {
-                    let (text, step) = match (have, found.as_ref().is_some_and(Found::update_available)) {
-                        (false, _) => ("Get spotDL", Step::SpotDl),
-                        (true, true) if tools.spotdl_managed => ("Update", Step::SpotDl),
-                        _ => return,
-                    };
+                    let (text, step) =
+                        match (have, found.as_ref().is_some_and(Found::update_available)) {
+                            (false, _) => ("Get spotDL", Step::SpotDl),
+                            (true, true) if tools.spotdl_managed => ("Update", Step::SpotDl),
+                            _ => return,
+                        };
                     if ui.add_enabled(!busy, egui::Button::new(text)).clicked() {
                         job = Some(vec![step]);
                     }
@@ -540,7 +549,10 @@ impl Skratch {
                 "Looks up the newest yt-dlp and spotDL on GitHub and compares them with yours. Nothing goes online until you press this.",
                 |ui| {
                     if ui
-                        .add_enabled(!busy && !checking, egui::Button::new(if checking { "Checking..." } else { "Check now" }))
+                        .add_enabled(
+                            !busy && !checking,
+                            egui::Button::new(if checking { "Checking..." } else { "Check now" }),
+                        )
                         .clicked()
                     {
                         look = true;

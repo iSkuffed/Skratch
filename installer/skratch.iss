@@ -53,6 +53,28 @@ Source: "..\LICENSE"; DestDir: "{app}"; DestName: "LICENSE.txt"; Flags: ignoreve
 Name: "{autoprograms}\Skratch"; Filename: "{app}\Skratch.exe"
 Name: "{autodesktop}\Skratch"; Filename: "{app}\Skratch.exe"; Tasks: desktopicon
 
+[Registry]
+; "Open with" lists Skratch for songs; nothing here makes it anyone's default player
+Root: HKCU; Subkey: "Software\Classes\Applications\Skratch.exe"; ValueType: string; ValueName: "FriendlyAppName"; ValueData: "Skratch"; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\Applications\Skratch.exe\shell\open\command"; ValueType: string; ValueData: """{app}\Skratch.exe"" ""%1"""; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\Applications\Skratch.exe\SupportedTypes"; ValueType: string; ValueName: ".mp3"; ValueData: ""; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\Applications\Skratch.exe\SupportedTypes"; ValueType: string; ValueName: ".flac"; ValueData: ""
+Root: HKCU; Subkey: "Software\Classes\Applications\Skratch.exe\SupportedTypes"; ValueType: string; ValueName: ".wav"; ValueData: ""
+Root: HKCU; Subkey: "Software\Classes\Applications\Skratch.exe\SupportedTypes"; ValueType: string; ValueName: ".ogg"; ValueData: ""
+Root: HKCU; Subkey: "Software\Classes\Applications\Skratch.exe\SupportedTypes"; ValueType: string; ValueName: ".opus"; ValueData: ""
+Root: HKCU; Subkey: "Software\Classes\Applications\Skratch.exe\SupportedTypes"; ValueType: string; ValueName: ".m4a"; ValueData: ""
+Root: HKCU; Subkey: "Software\Classes\Applications\Skratch.exe\SupportedTypes"; ValueType: string; ValueName: ".mp4"; ValueData: ""
+Root: HKCU; Subkey: "Software\Classes\Applications\Skratch.exe\SupportedTypes"; ValueType: string; ValueName: ".m4v"; ValueData: ""
+Root: HKCU; Subkey: "Software\Classes\Applications\Skratch.exe\SupportedTypes"; ValueType: string; ValueName: ".mov"; ValueData: ""
+Root: HKCU; Subkey: "Software\Classes\Applications\Skratch.exe\SupportedTypes"; ValueType: string; ValueName: ".mkv"; ValueData: ""
+Root: HKCU; Subkey: "Software\Classes\Applications\Skratch.exe\SupportedTypes"; ValueType: string; ValueName: ".webm"; ValueData: ""
+Root: HKCU; Subkey: "Software\Classes\Applications\Skratch.exe\SupportedTypes"; ValueType: string; ValueName: ".aac"; ValueData: ""
+Root: HKCU; Subkey: "Software\Classes\Applications\Skratch.exe\SupportedTypes"; ValueType: string; ValueName: ".aiff"; ValueData: ""
+Root: HKCU; Subkey: "Software\Classes\Applications\Skratch.exe\SupportedTypes"; ValueType: string; ValueName: ".aif"; ValueData: ""
+Root: HKCU; Subkey: "Software\Classes\Applications\Skratch.exe\SupportedTypes"; ValueType: string; ValueName: ".wma"; ValueData: ""
+Root: HKCU; Subkey: "Software\Classes\Applications\Skratch.exe\SupportedTypes"; ValueType: string; ValueName: ".ape"; ValueData: ""
+Root: HKCU; Subkey: "Software\Classes\Applications\Skratch.exe\SupportedTypes"; ValueType: string; ValueName: ".wv"; ValueData: ""
+
 [Run]
 Filename: "{app}\Skratch.exe"; Parameters: "--install-tools mpv"; StatusMsg: "Downloading mpv..."; Tasks: mpv; Flags: waituntilterminated
 Filename: "{app}\Skratch.exe"; Parameters: "--install-tools downloads"; StatusMsg: "Downloading yt-dlp and ffmpeg..."; Tasks: downloads; Flags: waituntilterminated

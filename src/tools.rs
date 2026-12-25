@@ -194,7 +194,11 @@ pub fn can_install_mpv() -> bool {
 pub fn installed_version(program: &Path) -> Option<String> {
     let mut command = Command::new(program);
     hide_window(&mut command);
-    let output = command.arg("--version").stdin(Stdio::null()).output().ok()?;
+    let output = command
+        .arg("--version")
+        .stdin(Stdio::null())
+        .output()
+        .ok()?;
     let text = String::from_utf8_lossy(&output.stdout);
     let line = text.lines().map(str::trim).find(|line| !line.is_empty())?;
     Some(line.trim_start_matches('v').to_owned())
@@ -203,7 +207,9 @@ pub fn installed_version(program: &Path) -> Option<String> {
 /// The newest release of a GitHub project, without the leading "v".
 pub fn latest_release(repo: &str) -> Result<String> {
     let text = agent()
-        .get(&format!("https://api.github.com/repos/{repo}/releases/latest"))
+        .get(&format!(
+            "https://api.github.com/repos/{repo}/releases/latest"
+        ))
         .header("Accept", "application/vnd.github+json")
         .call()?
         .body_mut()
@@ -211,7 +217,9 @@ pub fn latest_release(repo: &str) -> Result<String> {
         .limit(8 * 1024 * 1024)
         .read_to_string()?;
     let release: serde_json::Value = serde_json::from_str(&text)?;
-    let tag = release["tag_name"].as_str().context("the release has no version")?;
+    let tag = release["tag_name"]
+        .as_str()
+        .context("the release has no version")?;
     Ok(tag.trim_start_matches('v').to_owned())
 }
 
@@ -546,7 +554,9 @@ fn install_spotdl(data_dir: &Path, log: &mut dyn FnMut(String)) -> Result<()> {
     let suffix = match (std::env::consts::OS, std::env::consts::ARCH) {
         ("windows", "x86_64") => "-win32.exe",
         ("linux", "x86_64") => "-linux",
-        (os, arch) => bail!("spotDL has no download for {os} on {arch}; install it yourself with pip"),
+        (os, arch) => {
+            bail!("spotDL has no download for {os} on {arch}; install it yourself with pip")
+        }
     };
     log("Looking up the latest spotDL...".to_owned());
     let text = agent()
@@ -783,7 +793,10 @@ mod tests {
         let json = r#"{"assets":[{"name":"spotDL","browser_download_url":"u0","digest":"sha256:aa"},
             {"name":"spotdl-4.6.0-linux","browser_download_url":"u1","digest":"sha256:BB"},
             {"name":"spotdl-4.6.0-win32.exe","browser_download_url":"u2","digest":"sha256:cc"}]}"#;
-        assert_eq!(spotdl_asset(json, "-linux").unwrap(), ("u1".into(), "bb".into()));
+        assert_eq!(
+            spotdl_asset(json, "-linux").unwrap(),
+            ("u1".into(), "bb".into())
+        );
         assert_eq!(spotdl_asset(json, "-win32.exe").unwrap().0, "u2");
         assert!(spotdl_asset(json, "-darwin").is_err());
     }

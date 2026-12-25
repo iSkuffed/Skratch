@@ -66,8 +66,12 @@ fn watch<T: Watched + Send + 'static>(
 pub struct Shell(Arc<Mutex<Skratch>>);
 
 impl Shell {
-    pub fn new(cc: &eframe::CreationContext<'_>, data_dir: PathBuf) -> Self {
-        let app = Arc::new(Mutex::new(Skratch::new(cc, data_dir)));
+    pub fn new(
+        cc: &eframe::CreationContext<'_>,
+        data_dir: PathBuf,
+        inbox: skratch::open::Inbox,
+    ) -> Self {
+        let app = Arc::new(Mutex::new(Skratch::new(cc, data_dir, inbox)));
         watch(&app, cc.egui_ctx.clone(), WATCH_EVERY, STALLED_AFTER);
         Self(app)
     }

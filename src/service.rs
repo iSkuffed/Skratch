@@ -65,6 +65,32 @@ pub enum Command {
     RemoveCover(Vec<i64>),
 }
 
+impl Command {
+    /// What is left once the temporary tracks (negative ids, see `app::open`) are taken out, or
+    /// `None` when nothing is: the library knows nothing of them.
+    pub fn without_temporary(mut self) -> Option<Self> {
+        fn keep(ids: &mut Vec<i64>) -> bool {
+            ids.retain(|id| *id > 0);
+            !ids.is_empty()
+        }
+        let some = match &mut self {
+            Self::Edit(id, _) | Self::Played(id, _) => *id > 0,
+            Self::EditMany(edits) => {
+                edits.retain(|(id, _)| *id > 0);
+                !edits.is_empty()
+            }
+            Self::SetCover(ids, ..)
+            | Self::Rate(ids, _)
+            | Self::Suggested(ids, ..)
+            | Self::Exclude(ids)
+            | Self::Delete(ids)
+            | Self::RemoveCover(ids) => keep(ids),
+            _ => true,
+        };
+        some.then_some(self)
+    }
+}
+
 pub enum Event {
     Snapshot(Vec<PathBuf>, Vec<Track>),
     Busy(bool),
@@ -345,6 +371,38 @@ mod tests {
         file.write_all(b"data").unwrap();
         file.write_all(&(pcm.len() as u32).to_le_bytes()).unwrap();
         file.write_all(&pcm).unwrap();
+    }
+
+    #[test]
+    fn commands_about_temporary_tracks_never_reach_the_library() {
+        let edit = MetadataEdit::default();
+        let temp_only = [
+            Command::Edit(-1, edit.clone()),
+            Command::EditMany(vec![(-1, edit.clone()), (-2, edit.clone())]),
+            Command::SetCover(vec![-1], vec![1], true),
+            Command::Played(-3, 5),
+            Command::Rate(vec![-1, -2], 5),
+            Command::Suggested(vec![-1], 2, 5),
+            Command::Exclude(vec![-1]),
+            Command::Delete(vec![-1]),
+            Command::RemoveCover(vec![-1]),
+        ];
+        for command in temp_only {
+            assert!(command.without_temporary().is_none());
+        }
+        // a mix keeps only the library's tracks
+        let Some(Command::Delete(ids)) = Command::Delete(vec![-1, 7, -2, 8]).without_temporary()
+        else {
+            panic!("the library's tracks stay")
+        };
+        assert_eq!(ids, [7, 8]);
+        let Some(Command::EditMany(edits)) =
+            Command::EditMany(vec![(-1, edit.clone()), (4, edit)]).without_temporary()
+        else {
+            panic!("the library's tracks stay")
+        };
+        assert_eq!(edits.len(), 1);
+        assert!(Command::Rescan.without_temporary().is_some());
     }
 
     #[test]

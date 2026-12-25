@@ -406,6 +406,20 @@ pub fn apply(ctx: &Context, accent: Color32, panel: Color32) {
     ctx.set_style(style);
 }
 
+/// Sizes that follow the fonts and the window: rows start as tall as a button (its text plus the
+/// theme's padding), or the first item of a row sits higher than a button after it, and a
+/// dropdown may grow to the window's height, or it scrolls with room to spare. Run every frame
+/// because the fonts arrive a frame after `apply`.
+pub fn fit(ctx: &Context) {
+    let style = ctx.style();
+    let font = egui::TextStyle::Button.resolve(&style);
+    let row = ctx.fonts_mut(|f| f.row_height(&font)) + 2.0 * style.spacing.button_padding.y;
+    let menu = ctx.content_rect().height();
+    if (style.spacing.interact_size.y, style.spacing.combo_height) != (row, menu) {
+        ctx.style_mut(|s| (s.spacing.interact_size.y, s.spacing.combo_height) = (row, menu));
+    }
+}
+
 fn hash(seed: &str) -> u64 {
     let mut h = DefaultHasher::new();
     seed.hash(&mut h);

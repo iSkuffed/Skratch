@@ -24,6 +24,8 @@ pub enum MediaCommand {
     SetVolume(f64),
     Raise,
     Quit,
+    /// Asked to open this link or path.
+    Open(String),
 }
 
 pub struct DesktopControls {
@@ -236,7 +238,7 @@ fn map_event(event: MediaControlEvent) -> Option<MediaCommand> {
         MediaControlEvent::SetVolume(_) => return None,
         MediaControlEvent::Raise => MediaCommand::Raise,
         MediaControlEvent::Quit => MediaCommand::Quit,
-        MediaControlEvent::OpenUri(_) => return None,
+        MediaControlEvent::OpenUri(uri) => MediaCommand::Open(uri),
     })
 }
 
@@ -254,6 +256,9 @@ mod tests {
             windows_file_url(r"\\?\UNC\nas\music\a.png"),
             r"file://\\nas\music\a.png"
         );
-        assert_eq!(windows_file_url("C:/covers/a.png"), r"file://C:\covers\a.png");
+        assert_eq!(
+            windows_file_url("C:/covers/a.png"),
+            r"file://C:\covers\a.png"
+        );
     }
 }

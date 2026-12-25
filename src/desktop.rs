@@ -7,6 +7,10 @@ use std::path::{Path, PathBuf};
 
 const ICON: &[u8] = include_bytes!("../assets/icon.png");
 
+/// What Skratch plays, for the menu entries ("Open with" lists it for these). The other two
+/// entries (`assets/skratch.desktop`, the Flatpak one) carry the same list; a test keeps them equal.
+const MIME_TYPES: &str = "audio/mpeg;audio/flac;audio/x-flac;audio/ogg;audio/x-vorbis+ogg;audio/opus;audio/x-opus+ogg;audio/wav;audio/x-wav;audio/mp4;audio/x-m4a;audio/aac;audio/aiff;audio/x-aiff;audio/x-ms-wma;audio/x-ape;audio/x-wavpack;audio/webm;video/mp4;video/x-m4v;video/quicktime;video/x-matroska;video/webm;";
+
 /// The AppImage this copy runs from, when there is one (Linux only).
 pub fn appimage() -> Option<PathBuf> {
     if cfg!(windows) {
@@ -37,7 +41,7 @@ fn entry(appimage: &Path) -> String {
         .replace('`', "\\\\`")
         .replace('$', "\\\\$");
     format!(
-        "[Desktop Entry]\nType=Application\nName=Skratch\nComment=Music player\nExec=\"{exec}\"\nIcon=skratch\nTerminal=false\nCategories=AudioVideo;Audio;Player;\nKeywords=Music;Audio;Player;Library;\nStartupWMClass=skratch\n"
+        "[Desktop Entry]\nType=Application\nName=Skratch\nComment=Music player\nExec=\"{exec}\" %F\nIcon=skratch\nTerminal=false\nCategories=AudioVideo;Audio;Player;\nMimeType={MIME_TYPES}\nKeywords=Music;Audio;Player;Library;\nStartupWMClass=skratch\n"
     )
 }
 
@@ -84,14 +88,30 @@ mod tests {
     #[test]
     fn entry_quotes_the_path_and_files_land_in_share() {
         let text = entry(Path::new("/home/a b/Apps/Skratch $1.AppImage"));
-        assert!(text.contains("Exec=\"/home/a b/Apps/Skratch \\\\$1.AppImage\"\n"));
+        assert!(text.contains("Exec=\"/home/a b/Apps/Skratch \\\\$1.AppImage\" %F\n"));
         let share = tempfile::tempdir().unwrap();
         write_to(share.path(), Path::new("/x/Skratch.AppImage")).unwrap();
         assert!(icon_path(share.path()).is_file());
         assert!(
             fs::read_to_string(entry_path(share.path()))
                 .unwrap()
-                .contains("Exec=\"/x/Skratch.AppImage\"")
+                .contains("Exec=\"/x/Skratch.AppImage\" %F")
         );
+    }
+
+    #[test]
+    fn every_menu_entry_opens_files_and_lists_the_same_types() {
+        let own = entry(Path::new("/x/Skratch.AppImage"));
+        for text in [
+            own.as_str(),
+            include_str!("../assets/skratch.desktop"),
+            include_str!("../packaging/flatpak/io.github.iskuffed.Skratch.desktop"),
+        ] {
+            let line = |key: &str| text.lines().find_map(|l| l.strip_prefix(key));
+            assert_eq!(line("MimeType="), Some(MIME_TYPES));
+            assert!(line("Exec=").is_some_and(|exec| exec.ends_with(" %F")));
+        }
+        // the Arch package rewrites Exec; it must keep the files
+        assert!(include_str!("../packaging/aur/PKGBUILD").contains("Exec=skratch %F"));
     }
 }

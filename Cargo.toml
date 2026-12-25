@@ -33,6 +33,10 @@ walkdir = "2"
 xz2 = { version = "0.1", features = ["static"] }
 minisign-verify = "0.3.0"
 
+# winit 0.30.13 with incoming file drops on Wayland, see vendor/winit/VENDORED.md
+[patch.crates-io]
+winit = { path = "vendor/winit" }
+
 [profile.release]
 lto = "thin"
 strip = true
