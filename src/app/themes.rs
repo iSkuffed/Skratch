@@ -113,9 +113,14 @@ fn blurred(path: &Path, blur: f32, saturation: f32) -> Option<ColorImage> {
     // A soft wash needs no detail: shrink hard, blur, and let the linear texture filter stretch
     // it. `blur` is measured on a 64 px picture; fewer pixels than that show as streaks.
     let side = if blur > 0.5 { 64 } else { 1600 };
-    let mut small = image.thumbnail(side, side).to_rgba8();
+    let small = image.thumbnail(side, side).to_rgba8();
+    Some(soften(small, blur, saturation))
+}
+
+/// Blurs a small picture (`blur` 0.5 and less leaves it sharp) and makes it more colourful.
+pub(super) fn soften(mut small: image::RgbaImage, blur: f32, saturation: f32) -> ColorImage {
     if blur > 0.5 {
-        small = image::imageops::blur(&small, blur * side as f32 / 64.0);
+        small = image::imageops::blur(&small, blur);
     }
     for px in small.pixels_mut() {
         let [r, g, b, _] = px.0.map(f32::from);
@@ -125,10 +130,10 @@ fn blurred(path: &Path, blur: f32, saturation: f32) -> Option<ColorImage> {
         }
         px.0[3] = 255;
     }
-    Some(ColorImage::from_rgba_unmultiplied(
+    ColorImage::from_rgba_unmultiplied(
         [small.width() as usize, small.height() as usize],
         small.as_raw(),
-    ))
+    )
 }
 
 /// A tall strip running through `stops` from top to bottom, to stretch over the window.
@@ -146,7 +151,7 @@ fn gradient_image(stops: &[Color32]) -> ColorImage {
 }
 
 /// The part of a `size` picture that covers `rect` without stretching, in texture coordinates.
-fn cover_uv(size: egui::Vec2, rect: Rect) -> Rect {
+pub(super) fn cover_uv(size: egui::Vec2, rect: Rect) -> Rect {
     let scale = (rect.width() / size.x).max(rect.height() / size.y);
     let seen = rect.size() / scale / size;
     Rect::from_center_size(pos2(0.5, 0.5), seen)
@@ -352,14 +357,20 @@ impl Skratch {
             return;
         }
         let now = ui.input(|i| i.time);
+        // a moving cover's video takes the still cover's place, once it is ready
+        let moving = (b.kind == BackdropKind::Cover && b.blur > 0.5)
+            .then(|| self.moving.back.texture.clone())
+            .flatten();
         let source = match b.kind {
+            _ if moving.is_some() => None,
             BackdropKind::Cover => self.current().and_then(|t| t.artwork.clone()),
             BackdropKind::Image if !b.image.is_empty() => Some(theme.path(&b.image)),
             _ => None,
         };
         let key = source
             .as_ref()
-            .map(|path| format!("{}|{}|{}", path.display(), b.blur, b.saturation));
+            .map(|path| format!("{}|{}|{}", path.display(), b.blur, b.saturation))
+            .or_else(|| moving.as_ref().map(|texture| format!("{:?}", texture.id())));
         let backdrop = &mut self.backdrop;
         if key != backdrop.key {
             backdrop.key = key.clone();
@@ -376,6 +387,7 @@ impl Skratch {
                 }
                 _ => {
                     backdrop.previous = backdrop.picture.take();
+                    backdrop.picture = moving;
                     backdrop.since = now;
                 }
             }

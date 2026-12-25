@@ -520,6 +520,7 @@ impl Skratch {
         };
         app.refresh_tools();
         app.start_themes();
+        app.start_news();
         if !app.state.update_check_off && skratch::update::PACKAGED.is_none() {
             app.check_for_updates();
         }
@@ -1370,8 +1371,9 @@ impl Skratch {
             Some(t) => match t.artwork.as_deref() {
                 // Hold the current colour while the cover loads instead of detouring via the seed hue.
                 Some(path) if self.art.loading(path) => self.accent,
-                path => path
-                    .and_then(|path| self.art.accent(path))
+                path => self
+                    .moving_accent()
+                    .or_else(|| path.and_then(|path| self.art.accent(path)))
                     .unwrap_or_else(|| style::seed_color(&format!("{}{}", t.artist, t.album))),
             },
             None => style::accent(),
@@ -3024,6 +3026,7 @@ impl eframe::App for Skratch {
         self.poll_setup();
         self.poll_pick();
         self.poll_updates();
+        self.poll_back(ctx);
         self.video_housekeeping(ctx);
         if self.dialog_picks && self.fetch.is_none() && !self.fill_open && self.pick_rx.is_none() {
             self.dialog_picks = false;
@@ -3128,6 +3131,7 @@ impl eframe::App for Skratch {
         self.edit_window(ctx);
         self.cover_window(ctx);
         self.moving_window(ctx);
+        self.news_window(ctx);
         self.fill_window(ctx);
         self.titles_window(ctx);
         self.fetch_window(ctx);

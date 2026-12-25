@@ -733,6 +733,107 @@ impl Play {
 pub struct Covers {
     window: Option<Window>,
     play: Play,
+    pub(super) back: Back,
+}
+
+/// How often the moving background changes, in seconds. It is a blur, so this looks smooth.
+const BACK_EVERY: f64 = 0.05;
+
+/// The moving background: the playing song's whole video, tiny and blurred, kept in memory.
+#[derive(Default)]
+pub(super) struct Back {
+    /// The video it is made from, and the blur and saturation it got.
+    key: Option<(PathBuf, [u32; 2])>,
+    rx: Option<Receiver<Option<Loop>>>,
+    /// Stops the thread that makes it.
+    cancel: Arc<AtomicBool>,
+    frames: Option<Loop>,
+    pub(super) texture: Option<egui::TextureHandle>,
+    /// When (egui time) the texture was made, and last changed.
+    pub(super) since: f64,
+    at: f64,
+    clock: f64,
+    /// 1 while it moves; 0 on the other pages, which show the whole loop's average picture.
+    mix: f32,
+    /// Now Playing was drawn since the last frame, so it should move.
+    pub(super) seen: bool,
+}
+
+/// The pictures of a moving background, ready to show.
+struct Loop {
+    size: [usize; 2],
+    frames: Vec<Vec<egui::Color32>>,
+    average: Vec<egui::Color32>,
+    /// Seconds from one picture to the next, and of the whole loop.
+    step: f64,
+    len: f64,
+    /// The colour that stands for the whole video, so the app's colour does not flicker with it.
+    accent: egui::Color32,
+}
+
+impl Loop {
+    fn new(tiny: engine::Tiny, blur: f32, saturation: f32) -> Self {
+        let (w, h) = tiny.size;
+        let size = [w as usize, h as usize];
+        let all = tiny.frames.iter().flat_map(|f| f.chunks_exact(4));
+        let all: Vec<_> = all
+            .map(|p| egui::Color32::from_rgb(p[0], p[1], p[2]))
+            .collect();
+        let accent = style::dominant(&egui::ColorImage::new([size[0], all.len() / size[0]], all));
+        let frames = tiny.frames.into_iter().filter_map(|rgba| {
+            let picture = image::RgbaImage::from_raw(w, h, rgba)?;
+            let mut pixels = super::themes::soften(picture, blur, saturation).pixels;
+            for px in &mut pixels {
+                *px = calm(*px);
+            }
+            Some(pixels)
+        });
+        let frames: Vec<Vec<egui::Color32>> = frames.collect();
+        let average = (0..size[0] * size[1])
+            .map(|i| {
+                let sum = |of: fn(&egui::Color32) -> u8| {
+                    let sum: usize = frames.iter().map(|f| usize::from(of(&f[i]))).sum();
+                    (sum / frames.len().max(1)) as u8
+                };
+                egui::Color32::from_rgb(sum(|p| p.r()), sum(|p| p.g()), sum(|p| p.b()))
+            })
+            .collect();
+        Self {
+            size,
+            frames,
+            average,
+            step: tiny.step as f64 / f64::from(tiny.fps),
+            len: tiny.total as f64 / f64::from(tiny.fps),
+            accent,
+        }
+    }
+
+    /// The picture `clock` seconds in, blended from the two nearest, and with the average
+    /// picture as far as `moving` is below 1.
+    fn at(&self, clock: f64, moving: f32) -> egui::ColorImage {
+        let t = clock.rem_euclid(self.len.max(self.step));
+        let i = ((t / self.step) as usize).min(self.frames.len() - 1);
+        // the last picture may stand for less time than the others
+        let from = i as f64 * self.step;
+        let next = (from + self.step).min(self.len.max(from + 1e-3));
+        let mix = ((t - from) / (next - from)).clamp(0.0, 1.0) as f32;
+        let (a, b) = (&self.frames[i], &self.frames[(i + 1) % self.frames.len()]);
+        let pixels = a
+            .iter()
+            .zip(b)
+            .zip(&self.average)
+            .map(|((a, b), still)| still.lerp_to_gamma(a.lerp_to_gamma(*b, mix), moving))
+            .collect();
+        egui::ColorImage::new(self.size, pixels)
+    }
+}
+
+/// Takes the glare off a bright pixel, so a white picture does not wash out the text over it.
+fn calm(px: egui::Color32) -> egui::Color32 {
+    let [r, g, b, _] = px.to_array().map(f32::from);
+    let light = (0.299 * r + 0.587 * g + 0.114 * b) / 255.0;
+    let [r, g, b] = [r, g, b].map(|c| (c * (1.0 - 0.45 * light * light)) as u8);
+    egui::Color32::from_rgb(r, g, b)
 }
 
 impl Skratch {
@@ -749,6 +850,95 @@ impl Skratch {
                 albums.iter().find(|a| a.key == key).map(|a| &a.cover)
             }
         }
+    }
+
+    /// Every frame, before anything is drawn: makes the moving background when the song has a
+    /// moving cover, and moves it on while Now Playing shows and music plays.
+    pub(super) fn poll_back(&mut self, ctx: &egui::Context) {
+        let theme = style::theme();
+        let b = &theme.backdrop;
+        // the theme's own blur where it puts a blurred cover behind everything. Half as much: the
+        // video is seen at the window's width, and fully blurred its movement would not show
+        let (blur, saturation) = match b.kind {
+            crate::theme::BackdropKind::Cover => (b.blur, b.saturation),
+            _ => (9.0, 1.4),
+        };
+        let blur = (blur * 0.5).max(1.0);
+        let file = (!self.state.moving_off && !self.state.moving_back_off)
+            .then(|| self.current().and_then(|t| self.moving_of(t)))
+            .flatten()
+            .map(|m| engine::folder(&self.data_dir).join(&m.file));
+        let key = file.map(|file| (file, [blur.to_bits(), saturation.to_bits()]));
+        let seen = std::mem::take(&mut self.moving.back.seen);
+        if key != self.moving.back.key {
+            let info = match &key {
+                Some((file, _)) => self.videos.info(file),
+                None => Some(None),
+            };
+            // `None` while the file is being looked at; the old picture stays until then
+            if let Some(info) = info {
+                self.moving.back.cancel.store(true, Ordering::Release);
+                let mut back = Back {
+                    key: key.clone(),
+                    ..Default::default()
+                };
+                if let (Some((file, _)), Some(info)) = (key, info) {
+                    let (tx, rx) = mpsc::channel();
+                    let (cancel, wake) = (back.cancel.clone(), self.wake.clone());
+                    std::thread::spawn(move || {
+                        let tiny = engine::tiny(&file, &info, &cancel).ok();
+                        let _ = tx.send(tiny.map(|tiny| Loop::new(tiny, blur, saturation)));
+                        wake();
+                    });
+                    back.rx = Some(rx);
+                }
+                self.moving.back = back;
+            } else {
+                ctx.request_repaint_after(Duration::from_millis(200));
+            }
+        }
+        let now = ctx.input(|i| i.time);
+        let cover = &self.moving.play;
+        // in step with the moving cover, when that is on screen
+        let clock = cover.texture.is_some().then_some(cover.clock);
+        let back = &mut self.moving.back;
+        if let Some(Ok(frames)) = back.rx.as_ref().map(|rx| rx.try_recv()) {
+            back.rx = None;
+            back.texture = frames.as_ref().map(|frames| {
+                let first = frames.at(0.0, 0.0);
+                ctx.load_texture("moving-back", first, egui::TextureOptions::LINEAR)
+            });
+            (back.since, back.at, back.clock) = (now, now, 0.0);
+            back.frames = frames;
+        }
+        let (Some(frames), Some(texture)) = (&back.frames, &mut back.texture) else {
+            return;
+        };
+        let by = (now - back.at).min(0.2);
+        let to = if seen { 1.0 } else { 0.0 };
+        let runs = seen && self.playing && frames.frames.len() > 1;
+        if !runs && back.mix == to {
+            back.at = now;
+        } else {
+            if by >= BACK_EVERY * 0.9 {
+                if runs {
+                    back.clock = clock.unwrap_or(back.clock + by);
+                }
+                let step = (by / 0.6) as f32;
+                back.mix += (to - back.mix).clamp(-step, step);
+                back.at = now;
+                texture.set(
+                    frames.at(back.clock, back.mix),
+                    egui::TextureOptions::LINEAR,
+                );
+            }
+            ctx.request_repaint_after(Duration::from_secs_f64(BACK_EVERY));
+        }
+    }
+
+    /// The colour of the playing song's moving cover, once it is known.
+    pub(super) fn moving_accent(&self) -> Option<egui::Color32> {
+        self.moving.back.frames.as_ref().map(|f| f.accent)
     }
 
     /// The song's moving cover as a texture, and how far it has faded in (0 to 1), once its
@@ -1153,6 +1343,24 @@ mod tests {
         // alone on its album for now, and a placeholder album, which is none
         assert_eq!(ids(choices(&[4], &tracks)), [vec![4], vec![4]]);
         assert_eq!(ids(choices(&[5], &tracks)), [vec![5]]);
+    }
+
+    #[test]
+    fn the_background_blends_its_pictures_and_joins_its_end_to_its_start() {
+        let grey = |v: u8| vec![egui::Color32::from_gray(v)];
+        let back = Loop {
+            size: [1, 1],
+            frames: vec![grey(0), grey(100), grey(200)],
+            average: grey(80),
+            // the last picture stands for half a step only
+            step: 1.0,
+            len: 2.5,
+            accent: egui::Color32::WHITE,
+        };
+        let at = |clock: f64| back.at(clock, 1.0).pixels[0].r();
+        assert_eq!([at(0.0), at(0.5), at(1.0), at(2.0)], [0, 50, 100, 200]);
+        assert_eq!([at(2.25), at(2.5), at(3.0)], [100, 0, 50]);
+        assert_eq!(back.at(2.0, 0.0).pixels[0].r(), 80);
     }
 
     #[test]

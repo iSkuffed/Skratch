@@ -386,16 +386,78 @@ fn finish(child: &mut Child, cancel: &AtomicBool) -> Result<bool> {
 
 /// Every frame at the `SMALL` size, one byte a pixel.
 fn small_frames(file: &Path, info: &VideoInfo, fps: f32, cancel: &AtomicBool) -> Result<Vec<u8>> {
+    let filter = format!(
+        "fps={fps:.3},scale={}:{}:flags=area,format=gray",
+        SMALL.0, SMALL.1
+    );
+    let mut frames = Vec::new();
+    read_frames(file, info, &filter, SMALL.0 * SMALL.1, cancel, |frame| {
+        frames.extend_from_slice(frame);
+    })?;
+    Ok(frames)
+}
+
+/// A whole piece at a tiny size, for the moving background: small enough to keep in memory, so
+/// nothing is decoded while it plays.
+pub struct Tiny {
+    pub size: (u32, u32),
+    /// RGBA, one picture every `step` frames of the piece.
+    pub frames: Vec<Vec<u8>>,
+    pub step: usize,
+    /// How many frames the piece has, and how many it shows a second.
+    pub total: usize,
+    pub fps: f32,
+}
+
+/// The longer side of a `Tiny` picture, and about how many of them it keeps a second.
+const TINY: u32 = 64;
+const TINY_FPS: f32 = 8.0;
+
+pub fn tiny(file: &Path, info: &VideoInfo, cancel: &AtomicBool) -> Result<Tiny> {
+    let fps = info.fps.clamp(1.0, video::MAX_FPS);
+    let step = (fps / TINY_FPS).round().max(1.0) as usize;
+    let size = video::fit(info, (TINY, TINY));
+    let filter = format!(
+        "fps={fps:.3},scale={}:{}:flags=area,format=rgba",
+        size.0, size.1
+    );
+    let most = (MAX_LEN * f64::from(fps)).ceil() as usize + step;
+    let (mut frames, mut total) = (Vec::new(), 0);
+    let bytes = (size.0 * size.1 * 4) as usize;
+    read_frames(file, info, &filter, bytes, cancel, |frame| {
+        if total < most {
+            if total % step == 0 {
+                frames.push(frame.to_vec());
+            }
+            total += 1;
+        }
+    })?;
+    ensure!(!frames.is_empty(), "the video has no pictures");
+    Ok(Tiny {
+        size,
+        frames,
+        step,
+        total,
+        fps,
+    })
+}
+
+/// Runs the video through an ffmpeg `filter` that ends in a raw format, and hands over the
+/// frames, `bytes` each.
+fn read_frames(
+    file: &Path,
+    info: &VideoInfo,
+    filter: &str,
+    bytes: usize,
+    cancel: &AtomicBool,
+    mut each: impl FnMut(&[u8]),
+) -> Result<()> {
     use std::io::Read;
     let mut command = Command::new(crate::tools::ffmpeg_tool("ffmpeg"));
     command
         .args(["-v", "quiet", "-nostdin", "-t", &MAX_READ.to_string(), "-i"])
         .arg(file.canonicalize().context("find the video")?)
-        .args(["-map", &format!("0:{}", info.index), "-an", "-vf"])
-        .arg(format!(
-            "fps={fps:.3},scale={}:{}:flags=area,format=gray",
-            SMALL.0, SMALL.1
-        ))
+        .args(["-map", &format!("0:{}", info.index), "-an", "-vf", filter])
         .args(["-f", "rawvideo", "-"])
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -403,18 +465,15 @@ fn small_frames(file: &Path, info: &VideoInfo, fps: f32, cancel: &AtomicBool) ->
     crate::player::die_with_parent(&mut command);
     crate::tools::hide_window(&mut command);
     let mut child = command.spawn().context("start ffmpeg")?;
-    let mut frames = Vec::new();
-    if let Some(mut pipe) = child.stdout.take() {
-        let mut block = vec![0; 1 << 16];
-        while let Ok(n) = pipe.read(&mut block) {
-            if n == 0 || cancel.load(Ordering::Acquire) {
-                break;
-            }
-            frames.extend_from_slice(&block[..n]);
+    if let Some(pipe) = child.stdout.take() {
+        let mut pipe = BufReader::with_capacity(1 << 16, pipe);
+        let mut frame = vec![0; bytes];
+        while !cancel.load(Ordering::Acquire) && pipe.read_exact(&mut frame).is_ok() {
+            each(&frame);
         }
     }
     finish(&mut child, cancel)?;
-    Ok(frames)
+    Ok(())
 }
 
 /// Where a video repeats itself: the first frame and the number of frames of one round, if it

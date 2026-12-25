@@ -400,6 +400,12 @@ pub struct SavedState {
     pub moving_albums: Option<Vec<skratch::moving::AlbumMoving>>,
     /// Moving covers are not shown (stored inverted so that an old save shows them).
     pub moving_off: bool,
+    /// The background stays still when the cover moves (stored inverted, like `moving_off`).
+    pub moving_back_off: bool,
+    /// The newest version whose news was looked at or put away; empty in a save from before this.
+    pub news_seen: String,
+    /// "Show what's new after an update" is off.
+    pub news_off: bool,
     /// The square saved last, offered again for the next song.
     pub moving_last: Option<skratch::moving::Square>,
     /// Tracks start on a single click unless this is set.

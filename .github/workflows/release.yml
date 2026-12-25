@@ -151,6 +151,9 @@ jobs:
           done
           rm key
 
+      - name: Take this version's news
+        run: awk '/^## /{n++; next} n==1' NEWS.md > news.md
+
       - name: Publish the release
         uses: softprops/action-gh-release@v2
         with:
@@ -163,6 +166,8 @@ jobs:
             SHA256SUMS-windows
             SHA256SUMS.minisig
             SHA256SUMS-windows.minisig
+          # the newest part of NEWS.md, which Skratch also shows in its update notice
+          body_path: news.md
           generate_release_notes: true
 
   aur:

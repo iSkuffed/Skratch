@@ -280,7 +280,10 @@ const NO_LYRICS_FOR: f64 = 4.0;
 impl Skratch {
     pub(super) fn playing_ui(&mut self, ui: &mut egui::Ui) {
         egui::CentralPanel::default().show_inside(ui, |ui| {
-            if self.state.look.mood {
+            // the moving background fills the page by itself, except behind the Video tab
+            let filled =
+                self.moving.back.texture.is_some() && self.state.now_panel != NowPanel::Video;
+            if self.state.look.mood && !filled {
                 style::wash(ui, self.accent);
             }
             ui.set_opacity(self.fade);
@@ -323,6 +326,24 @@ impl Skratch {
             };
             let still = art;
             let art = moving.map(|(id, _)| id).or(art);
+            self.moving.back.seen = !wide;
+            let back = self.moving.back.texture.clone().filter(|_| !wide);
+            if let Some(back) = &back
+                && style::theme().backdrop.kind != crate::theme::BackdropKind::Cover
+            {
+                // a theme without a blurred cover behind everything gets it on this page
+                let since = ui.input(|i| i.time) - self.moving.back.since;
+                let fade = (since / 0.6).clamp(0.0, 1.0) as f32;
+                if fade < 1.0 {
+                    ui.ctx().request_repaint();
+                }
+                let page = ui.clip_rect();
+                let tint = 0.27 * style::theme().effects.mood.min(1.0) * fade;
+                egui::Image::new((back.id(), page.size()))
+                    .uv(super::themes::cover_uv(back.size_vec2(), page))
+                    .tint(egui::Color32::WHITE.gamma_multiply(tint))
+                    .paint_at(ui, page);
+            }
             if !wide {
                 // the cover as a poster on the right, fading out towards the record
                 let side = area.height() * 1.1;
@@ -331,7 +352,9 @@ impl Skratch {
                     vec2(side, side),
                 );
                 for (texture, opacity) in [(art, art_mix), (old_art, 1.0 - art_mix)] {
-                    let Some(texture) = texture.filter(|_| opacity > 0.0) else {
+                    // the moving background fills the page already
+                    let shown = opacity > 0.0 && back.is_none();
+                    let Some(texture) = texture.filter(|_| shown) else {
                         continue;
                     };
                     let mut mesh = egui::Mesh::with_texture(texture);

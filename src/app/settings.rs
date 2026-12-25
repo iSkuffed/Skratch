@@ -213,6 +213,14 @@ static SETTINGS: &[Setting] = &[
         |s, on| s.update_check_off = !on,
     ),
     switch(
+        "Show what's new after an update",
+        "The first start of a new version shows a small card in the corner; it lists the new features when you ask for them.",
+        Group::Updates,
+        PAGE,
+        |s| !s.news_off,
+        |s, on| s.news_off = !on,
+    ),
+    switch(
         "Look up lyrics online",
         "Missing lyrics are fetched from lrclib.net, which is sent the artist, title, album and length.",
         Group::Lyrics,
@@ -467,6 +475,14 @@ static SETTINGS: &[Setting] = &[
         PAGE | DRAWER,
         |s| !s.moving_off,
         |s, on| s.moving_off = !on,
+    ),
+    switch(
+        "Moving Background",
+        "When the song has a moving cover, the whole video also plays behind Now Playing and the lyrics, blurred, and the app takes its colour from it.",
+        Group::Effects,
+        PAGE | DRAWER,
+        |s| !s.moving_back_off,
+        |s, on| s.moving_back_off = !on,
     ),
     control(
         "Style",
@@ -999,6 +1015,13 @@ impl Skratch {
 
     /// Looks for a new version now, saying what the last look found.
     fn update_row(&mut self, ui: &mut egui::Ui) {
+        let hint = "The new features of this version.";
+        row(ui, true, "What's New", hint, |ui| {
+            if ui.button("Show").clicked() {
+                self.updates.show_news();
+            }
+        });
+        divider(ui);
         if let Some(packager) = skratch::update::PACKAGED {
             let hint = format!(
                 "This is version {}, installed through {packager}, which also brings its updates.",

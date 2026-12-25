@@ -35,6 +35,8 @@ pub struct Release {
     pub version: String,
     /// The release's page on GitHub.
     pub page: String,
+    /// What the release's page says is new, as Markdown.
+    pub notes: String,
     /// File name and download link of every file in the release.
     assets: Vec<(String, String)>,
 }
@@ -171,13 +173,19 @@ fn parse(json: &str) -> Result<Release> {
     Ok(Release {
         version: tag.trim_start_matches('v').to_owned(),
         page: release["html_url"].as_str().unwrap_or_default().to_owned(),
+        notes: release["body"]
+            .as_str()
+            .unwrap_or_default()
+            .chars()
+            .take(8000)
+            .collect(),
         assets,
     })
 }
 
 /// Whether `latest` is a higher dotted version than `current` ("0.10.0" beats "0.9.3").
 /// Anything that is not plain numbers, like "0.2.0-beta", is never offered.
-fn newer(latest: &str, current: &str) -> bool {
+pub fn newer(latest: &str, current: &str) -> bool {
     let parts = |version: &str| {
         version
             .split('.')
