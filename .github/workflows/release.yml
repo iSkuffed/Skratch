@@ -27,7 +27,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
 
       - name: Test
-        run: cargo test --release --locked --lib
+        run: cargo test --release --locked --lib -- --test-threads=1
 
       - name: Build
         run: cargo build --release --locked
@@ -39,7 +39,7 @@ jobs:
           cp target/release/skratch AppDir/usr/bin/skratch
           cp assets/icon.png AppDir/skratch.png
           # the checked-in .desktop file points at a developer's build folder
-          sed 's|^Exec=.*|Exec=skratch|' assets/skratch.desktop > AppDir/skratch.desktop
+          sed 's|^Exec=.*|Exec=skratch %F|' assets/skratch.desktop > AppDir/skratch.desktop
           printf '#!/bin/sh\nexec "$(dirname "$(readlink -f "$0")")/usr/bin/skratch" "$@"\n' > AppDir/AppRun
           chmod +x AppDir/AppRun
           curl -fsSL -o appimagetool https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage
@@ -66,7 +66,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
 
       - name: Test
-        run: cargo test --release --locked --lib
+        run: cargo test --release --locked --lib -- --test-threads=1
 
       - name: Build
         run: cargo build --release --locked

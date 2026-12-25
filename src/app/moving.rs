@@ -439,18 +439,18 @@ fn albums(tracks: &[Track]) -> HashMap<(String, String), Vec<i64>> {
     albums
 }
 
-/// Album covers for a save from before albums had their own: an album where several songs have
-/// a cover, and all the same one, was given it as a whole.
+/// Album covers for a save from before albums had their own: the cover most of an album's songs
+/// share was given to it as a whole. A song with another one keeps that.
 fn guess_albums(tracks: &[Track], songs: &BTreeMap<i64, Moving>) -> Vec<AlbumMoving> {
     let mut found: Vec<AlbumMoving> = albums(tracks)
         .into_iter()
         .filter_map(|(key, ids)| {
-            let mut covers = ids.iter().filter_map(|id| songs.get(id));
-            let cover = covers.next()?.clone();
-            let second = covers.next()?;
-            (*second == cover && covers.all(|c| *c == cover)).then_some(AlbumMoving {
+            let covers: Vec<_> = ids.iter().filter_map(|id| songs.get(id)).collect();
+            let count = |cover| covers.iter().filter(|c| **c == cover).count();
+            let cover = covers.iter().copied().max_by_key(|c| count(*c))?;
+            (count(cover) > 1).then(|| AlbumMoving {
                 key,
-                cover,
+                cover: cover.clone(),
                 ids,
             })
         })
@@ -939,7 +939,7 @@ impl Skratch {
         let albums = self.state.moving_albums.get_or_insert_with(|| {
             let found = guess_albums(&self.tracks, songs);
             // the album has it now, so its songs don't need their own
-            songs.retain(|id, _| !found.iter().any(|a| a.ids.contains(id)));
+            songs.retain(|id, own| !found.iter().any(|a| a.ids.contains(id) && a.cover == *own));
             found
         });
         if !albums.is_empty() {
@@ -1171,20 +1171,24 @@ mod tests {
             song(3, "Dawn", "Ana, Bo", ""),
             song(4, "Dusk", "Ana", ""),
             song(5, "Dusk", "Ana", ""),
+            song(7, "Dawn", "Ana", ""),
         ];
-        // an old save: two songs of Dawn share a cover, the songs of Dusk have different ones
+        // an old save: two songs of Dawn share a cover and one has another, the songs of Dusk
+        // have different ones
         let old = BTreeMap::from([
             (1, cover("a")),
             (2, cover("a")),
             (4, cover("b")),
             (5, cover("c")),
+            (7, cover("d")),
         ]);
         let mut albums = guess_albums(&tracks, &old);
         assert_eq!(albums.len(), 1);
         assert_eq!(
             (&albums[0].cover, &albums[0].ids),
-            (&cover("a"), &vec![1, 2, 3])
+            (&cover("a"), &vec![1, 2, 3, 7])
         );
+        tracks.retain(|t| t.id != 7);
         // one song moved to another album does not take the cover along
         tracks[0].album = "Dusk".into();
         follow_albums(&mut albums, &tracks);

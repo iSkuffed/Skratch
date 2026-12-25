@@ -248,6 +248,12 @@ mod tests {
         list.iter().map(|s| (*s).to_owned()).collect()
     }
 
+    /// A path as it is handed over: absolute, which on Windows adds the drive.
+    fn full(path: &str) -> String {
+        let cwd = std::env::current_dir().unwrap();
+        cwd.join(path).to_string_lossy().into_owned()
+    }
+
     #[cfg(unix)]
     #[test]
     fn paths_and_links_become_files_and_other_links_are_refused() {
@@ -324,17 +330,12 @@ mod tests {
         let alone = Inbox::claim(&other);
         assert!(!alone.handed_over());
         alone.send(&args(&["/m/elsewhere.mp3"])).unwrap();
-        let cwd = std::env::current_dir().unwrap();
         assert_eq!(
             first.take(),
-            [
-                "/m/a.mp3".to_owned(),
-                cwd.join("rel/b.mp3").to_string_lossy().into_owned(),
-                "/m/c.mp3".to_owned()
-            ]
+            ["/m/a.mp3", "rel/b.mp3", "/m/c.mp3"].map(full)
         );
         assert!(first.take().is_empty());
-        assert_eq!(alone.take(), ["/m/elsewhere.mp3"]);
+        assert_eq!(alone.take(), [full("/m/elsewhere.mp3")]);
         // the copy that ended gives the lock up
         drop(first);
         assert!(!Inbox::claim(&one).handed_over());
@@ -374,7 +375,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             rx.recv_timeout(Duration::from_secs(5)).unwrap(),
-            ["/m/a.mp3"]
+            [full("/m/a.mp3")]
         );
     }
 
