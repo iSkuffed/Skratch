@@ -5,9 +5,12 @@ use skratch::{
 };
 use std::{
     any::Any,
+    cell::Cell,
+    collections::HashMap,
+    fs,
     hash::{DefaultHasher, Hash, Hasher},
     panic::{AssertUnwindSafe, catch_unwind},
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -21,6 +24,7 @@ use std::{
 fn fingerprint(sources: &[PathBuf], tracks: &[Track]) -> u64 {
     let mut hasher = DefaultHasher::new();
     sources.hash(&mut hasher);
+    let mut artwork_dates = HashMap::new();
     for t in tracks {
         (
             t.id,
@@ -29,9 +33,11 @@ fn fingerprint(sources: &[PathBuf], tracks: &[Track]) -> u64 {
             (t.year, t.track_number, t.disc_number, t.duration.to_bits()),
             (&t.artwork, t.plays, t.last_played, t.rating),
             // a new cover is written over the old file, so its date is what tells them apart
-            t.artwork
-                .as_ref()
-                .and_then(|path| path.metadata().and_then(|meta| meta.modified()).ok()),
+            t.artwork.as_ref().and_then(|path| {
+                *artwork_dates
+                    .entry(path)
+                    .or_insert_with(|| path.metadata().and_then(|meta| meta.modified()).ok())
+            }),
             (t.suggest, t.suggest_at),
         )
             .hash(&mut hasher);
@@ -114,14 +120,178 @@ fn panicked(panic: Box<dyn Any + Send>) -> anyhow::Error {
     anyhow::anyhow!("internal error ({text}); this file was skipped")
 }
 
+const DEBOUNCE: Duration = Duration::from_millis(700);
+const PERIODIC: Duration = Duration::from_secs(30);
+
+struct ScanSchedule {
+    periodic: Instant,
+    debounce: Option<Instant>,
+}
+
+impl ScanSchedule {
+    fn new(now: Instant) -> Self {
+        Self {
+            periodic: now + PERIODIC,
+            debounce: None,
+        }
+    }
+
+    fn changed(&mut self, now: Instant) {
+        self.debounce = Some(now + DEBOUNCE);
+    }
+
+    fn next(&self, change_pending: bool) -> Instant {
+        if change_pending {
+            return self.periodic;
+        }
+        self.debounce
+            .map_or(self.periodic, |at| at.min(self.periodic))
+    }
+
+    fn due(&mut self, now: Instant, change_pending: bool) -> bool {
+        let debounced = !change_pending && self.debounce.is_some_and(|at| at <= now);
+        if debounced {
+            self.debounce = None;
+        }
+        // Reconnect offline/removable sources and recover missed watch events.
+        let periodic = self.periodic <= now;
+        if periodic {
+            self.periodic = now + PERIODIC;
+        }
+        debounced || periodic
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct DirectoryIdentity {
+    #[cfg(unix)]
+    device: u64,
+    #[cfg(unix)]
+    inode: u64,
+}
+
+impl DirectoryIdentity {
+    fn read(path: &Path) -> std::io::Result<Self> {
+        let metadata = fs::metadata(path)?;
+        if !metadata.is_dir() {
+            return Err(std::io::ErrorKind::NotADirectory.into());
+        }
+        #[cfg(unix)]
+        use std::os::unix::fs::MetadataExt;
+        Ok(Self {
+            #[cfg(unix)]
+            device: metadata.dev(),
+            #[cfg(unix)]
+            inode: metadata.ino(),
+        })
+    }
+}
+
+fn reconcile_watches(
+    watcher: &mut impl Watcher,
+    watched: &mut HashMap<PathBuf, Option<DirectoryIdentity>>,
+    sources: &[PathBuf],
+    report: impl Fn(&Path, &dyn std::fmt::Display),
+) {
+    let live: HashMap<_, _> = sources
+        .iter()
+        .filter_map(|path| match DirectoryIdentity::read(path) {
+            Ok(identity) => Some((path.as_path(), identity)),
+            Err(error) => {
+                report(path, &error);
+                None
+            }
+        })
+        .collect();
+
+    let mut removed = Vec::new();
+    watched.retain(|path, identity| {
+        let keep = identity.is_some() && live.get(path.as_path()) == identity.as_ref();
+        if !keep {
+            let _ = watcher.unwatch(path);
+            removed.push(path.clone());
+        }
+        keep
+    });
+
+    for path in sources {
+        let Some(&identity) = live.get(path.as_path()) else {
+            continue;
+        };
+        // Recursive watches may share backend registrations when sources overlap.
+        // Restore coverage after removing an overlapping registration.
+        if watched.contains_key(path)
+            && !removed
+                .iter()
+                .any(|old| old.starts_with(path) || path.starts_with(old))
+        {
+            continue;
+        }
+        let registered = match watcher.watch(path, RecursiveMode::Recursive) {
+            Ok(()) => Some(identity),
+            Err(error) => {
+                report(path, &error);
+                None
+            }
+        };
+        watched.insert(path.clone(), registered);
+    }
+}
+
+enum Work {
+    Command(Command),
+    FolderChanged,
+    WatchError(notify::Error),
+    Shutdown,
+}
+
+pub struct Commands(Sender<Work>);
+
+impl Commands {
+    pub fn send(&self, command: Command) -> std::io::Result<()> {
+        self.0
+            .send(Work::Command(command))
+            .map_err(|_| std::io::ErrorKind::BrokenPipe.into())
+    }
+}
+
+impl Drop for Commands {
+    fn drop(&mut self) {
+        // The watcher also has a sender, so disconnect alone cannot stop the worker.
+        let _ = self.0.send(Work::Shutdown);
+    }
+}
+
+pub struct Events {
+    rx: Receiver<Event>,
+    snapshot_generation: Cell<u64>,
+}
+
+impl Events {
+    pub fn try_recv(&self) -> Result<Event, mpsc::TryRecvError> {
+        let event = self.rx.try_recv()?;
+        if matches!(event, Event::Snapshot(..)) {
+            self.snapshot_generation
+                .set(self.snapshot_generation.get().wrapping_add(1));
+        }
+        Ok(event)
+    }
+
+    /// Changes when the window takes a new snapshot, including a same-size replacement.
+    pub fn snapshot_generation(&self) -> u64 {
+        self.snapshot_generation.get()
+    }
+}
+
 pub struct Service {
-    pub commands: Sender<Command>,
-    pub events: Receiver<Event>,
+    pub commands: Commands,
+    pub events: Events,
 }
 
 impl Service {
     pub fn start(data_dir: PathBuf, wake: Arc<dyn Fn() + Send + Sync>) -> Self {
         let (commands, rx) = mpsc::channel();
+        let watch_tx = commands.clone();
         let (tx, events) = mpsc::channel();
         std::thread::spawn(move || {
             let send = |event| {
@@ -138,7 +308,6 @@ impl Service {
             let dirty = Arc::new(AtomicBool::new(false));
             let changed = dirty.clone();
             let ignored_dir = data_dir.clone();
-            let (watch_tx, watch_rx) = mpsc::channel();
             let mut watcher =
                 notify::recommended_watcher(move |result: notify::Result<notify::Event>| {
                     match result {
@@ -149,10 +318,13 @@ impl Service {
                                     .iter()
                                     .any(|path| !path.starts_with(&ignored_dir)) =>
                         {
-                            changed.store(true, Ordering::Relaxed);
+                            // One pending message is enough, even during a long scan.
+                            if !changed.swap(true, Ordering::Relaxed) {
+                                let _ = watch_tx.send(Work::FolderChanged);
+                            }
                         }
                         Err(e) => {
-                            let _ = watch_tx.send(e.to_string());
+                            let _ = watch_tx.send(Work::WatchError(e));
                         }
                         _ => {}
                     }
@@ -163,11 +335,10 @@ impl Service {
                     )))
                 })
                 .ok();
-            let mut watched: Vec<PathBuf> = Vec::new();
+            let mut watched = HashMap::new();
             let mut rescan = true;
             let mut force = false;
-            let mut changed_at = None;
-            let mut last_periodic = Instant::now();
+            let mut schedule = ScanSchedule::new(Instant::now());
             let mut last_sent = None;
             let mut send_snapshot = |sources: Vec<PathBuf>, tracks: Vec<Track>| {
                 let print = fingerprint(&sources, &tracks);
@@ -184,6 +355,7 @@ impl Service {
                 send(Event::Excluded(list));
             }
             loop {
+                rescan |= schedule.due(Instant::now(), dirty.load(Ordering::Relaxed));
                 if rescan {
                     send(Event::Busy(true));
                     match catch_unwind(AssertUnwindSafe(|| library.scan(force)))
@@ -199,19 +371,12 @@ impl Service {
                     match (library.sources(), library.tracks()) {
                         (Ok(sources), Ok(tracks)) => {
                             if let Some(watcher) = watcher.as_mut() {
-                                for old in &watched {
-                                    let _ = watcher.unwatch(old);
-                                }
-                                watched.clear();
-                                for source in &sources {
-                                    match watcher.watch(source, RecursiveMode::Recursive) {
-                                        Ok(()) => watched.push(source.clone()),
-                                        Err(e) => send(Event::Message(format!(
-                                            "Cannot watch {}: {e}. Refresh is available.",
-                                            source.display()
-                                        ))),
-                                    }
-                                }
+                                reconcile_watches(watcher, &mut watched, &sources, |source, e| {
+                                    send(Event::Message(format!(
+                                        "Cannot watch {}: {e}. Refresh is available.",
+                                        source.display()
+                                    )));
+                                });
                             }
                             send_snapshot(sources, tracks);
                         }
@@ -223,11 +388,11 @@ impl Service {
                     rescan = false;
                     force = false;
                 }
-                while let Ok(e) = watch_rx.try_recv() {
-                    send(Event::Message(format!("Folder watcher: {e}")));
-                }
-                match rx.recv_timeout(Duration::from_millis(250)) {
-                    Ok(command) => {
+                let wait = schedule
+                    .next(dirty.load(Ordering::Relaxed))
+                    .saturating_duration_since(Instant::now());
+                match rx.recv_timeout(wait) {
+                    Ok(Work::Command(command)) => {
                         // Play counts and ratings change nothing on disk, so no rescan.
                         let quiet = matches!(
                             command,
@@ -328,24 +493,32 @@ impl Service {
                         }
                         rescan = !quiet;
                     }
-                    Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                    Ok(Work::FolderChanged) => {
+                        dirty.store(false, Ordering::Relaxed);
+                        schedule.changed(Instant::now());
+                    }
+                    Ok(Work::WatchError(error)) => {
+                        for (path, identity) in &mut watched {
+                            if error.paths.is_empty()
+                                || error.paths.iter().any(|p| p.starts_with(path))
+                            {
+                                *identity = None;
+                            }
+                        }
+                        send(Event::Message(format!("Folder watcher: {error}")));
+                    }
+                    Ok(Work::Shutdown) | Err(mpsc::RecvTimeoutError::Disconnected) => break,
                     Err(mpsc::RecvTimeoutError::Timeout) => {}
-                }
-                if dirty.swap(false, Ordering::Relaxed) {
-                    changed_at = Some(Instant::now());
-                }
-                if changed_at.is_some_and(|t| t.elapsed() >= Duration::from_millis(700)) {
-                    changed_at = None;
-                    rescan = true;
-                }
-                // Reconnect offline/removable sources and recover missed watch events.
-                if last_periodic.elapsed() >= Duration::from_secs(30) {
-                    rescan = true;
-                    last_periodic = Instant::now();
                 }
             }
         });
-        Self { commands, events }
+        Self {
+            commands: Commands(commands),
+            events: Events {
+                rx: events,
+                snapshot_generation: Cell::new(0),
+            },
+        }
     }
 }
 
@@ -353,6 +526,140 @@ impl Service {
 mod tests {
     use super::*;
     use std::{fs, io::Write};
+
+    #[derive(Default)]
+    struct RecordingWatcher {
+        registered: Vec<PathBuf>,
+        stopped: Vec<PathBuf>,
+        fail_next: bool,
+    }
+
+    impl Watcher for RecordingWatcher {
+        fn new<F: notify::EventHandler>(_: F, _: notify::Config) -> notify::Result<Self> {
+            Ok(Self::default())
+        }
+
+        fn watch(&mut self, path: &Path, mode: RecursiveMode) -> notify::Result<()> {
+            assert_eq!(mode, RecursiveMode::Recursive);
+            self.registered.push(path.to_owned());
+            if std::mem::take(&mut self.fail_next) {
+                return Err(notify::Error::watch_not_found());
+            }
+            Ok(())
+        }
+
+        fn unwatch(&mut self, path: &Path) -> notify::Result<()> {
+            self.stopped.push(path.to_owned());
+            Ok(())
+        }
+
+        fn kind() -> notify::WatcherKind {
+            notify::WatcherKind::NullWatcher
+        }
+    }
+
+    #[test]
+    fn watches_are_kept_for_live_sources_and_retried_after_failure_or_replacement() {
+        let temp = tempfile::tempdir().unwrap();
+        let stable = temp.path().join("stable");
+        let changing = temp.path().join("changing");
+        for path in [&stable, &changing] {
+            fs::create_dir(path).unwrap();
+        }
+        let sources = [changing.clone(), stable.clone()];
+        let mut watcher = RecordingWatcher {
+            fail_next: true,
+            ..Default::default()
+        };
+        let mut watched = HashMap::new();
+        let report = |_: &Path, _: &dyn std::fmt::Display| {};
+        reconcile_watches(&mut watcher, &mut watched, &sources, report);
+        assert_eq!(watcher.registered, sources);
+        assert!(watched[&changing].is_none());
+
+        watcher.registered.clear();
+        reconcile_watches(&mut watcher, &mut watched, &sources, report);
+        assert_eq!(
+            watcher.registered.as_slice(),
+            std::slice::from_ref(&changing)
+        );
+        assert_eq!(watcher.stopped.as_slice(), std::slice::from_ref(&changing));
+        assert!(watched[&changing].is_some());
+
+        watcher.registered.clear();
+        watcher.stopped.clear();
+        reconcile_watches(&mut watcher, &mut watched, &sources, report);
+        assert!(watcher.registered.is_empty() && watcher.stopped.is_empty());
+
+        #[cfg(unix)]
+        {
+            fs::rename(&changing, temp.path().join("old")).unwrap();
+            fs::create_dir(&changing).unwrap();
+            reconcile_watches(&mut watcher, &mut watched, &sources, report);
+            assert_eq!(
+                watcher.registered.as_slice(),
+                std::slice::from_ref(&changing)
+            );
+            assert_eq!(watcher.stopped.as_slice(), std::slice::from_ref(&changing));
+        }
+
+        watcher.registered.clear();
+        watcher.stopped.clear();
+        fs::remove_dir(&changing).unwrap();
+        fs::write(&changing, b"not a directory").unwrap();
+        reconcile_watches(&mut watcher, &mut watched, &sources, report);
+        assert!(watcher.registered.is_empty());
+        assert_eq!(watcher.stopped.as_slice(), std::slice::from_ref(&changing));
+
+        watcher.stopped.clear();
+        reconcile_watches(&mut watcher, &mut watched, &[], report);
+        assert!(watcher.registered.is_empty());
+        assert_eq!(watcher.stopped, [stable]);
+        assert!(watched.is_empty());
+    }
+
+    #[test]
+    fn scans_wait_for_the_next_deadline_and_new_events_extend_the_debounce() {
+        let now = Instant::now();
+        let mut scans = ScanSchedule::new(now);
+        assert_eq!(scans.next(false), now + PERIODIC);
+        scans.changed(now);
+        assert_eq!(scans.next(false), now + DEBOUNCE);
+        assert!(!scans.due(now + DEBOUNCE, true), "a change is queued");
+        let changed = now + DEBOUNCE;
+        scans.changed(changed);
+        let debounced = changed + DEBOUNCE;
+        assert_eq!(scans.next(false), debounced);
+        assert!(!scans.due(changed, false));
+        assert!(scans.due(debounced, false));
+        assert_eq!(scans.next(false), now + PERIODIC);
+        assert!(scans.due(now + PERIODIC, false));
+        assert_eq!(scans.next(false), now + PERIODIC * 2);
+    }
+
+    #[test]
+    fn taking_a_snapshot_updates_the_generation_even_when_track_count_stays_the_same() {
+        let (tx, rx) = mpsc::channel();
+        let events = Events {
+            rx,
+            snapshot_generation: Cell::new(0),
+        };
+        for id in 1..=2 {
+            tx.send(Event::Busy(true)).unwrap();
+            tx.send(Event::Snapshot(
+                Vec::new(),
+                vec![Track {
+                    id,
+                    ..Track::default()
+                }],
+            ))
+            .unwrap();
+            assert!(matches!(events.try_recv(), Ok(Event::Busy(true))));
+            assert_eq!(events.snapshot_generation(), id as u64 - 1);
+            assert!(matches!(events.try_recv(), Ok(Event::Snapshot(..))));
+            assert_eq!(events.snapshot_generation(), id as u64);
+        }
+    }
 
     fn wav(path: &std::path::Path) {
         let mut file = fs::File::create(path).unwrap();
@@ -429,6 +736,7 @@ mod tests {
             assert!(!remaining.is_zero(), "No snapshot with {count} tracks");
             match service
                 .events
+                .rx
                 .recv_timeout(remaining)
                 .expect("library event")
             {

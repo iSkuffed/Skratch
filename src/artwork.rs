@@ -1,13 +1,20 @@
 use crate::style;
 use eframe::egui::{self, Color32, ColorImage, TextureHandle, TextureId};
 use std::{
-    collections::{HashMap, HashSet, VecDeque},
+    collections::{BTreeMap, HashMap, HashSet},
     path::{Path, PathBuf},
     sync::mpsc::{self, Receiver, SyncSender, TryRecvError},
     time::SystemTime,
 };
 
 type Loaded = (PathBuf, Option<(ColorImage, Color32, ColorImage)>);
+
+struct CachedCover {
+    texture: Option<TextureHandle>,
+    accent: Option<Color32>,
+    glow: Option<TextureHandle>,
+    used_at: u64,
+}
 
 /// Pixels a side of the big cover on Now playing; the lists use small copies.
 const LARGE: u32 = 1024;
@@ -41,14 +48,22 @@ fn decode(bytes: &[u8]) -> Option<image::DynamicImage> {
     reader.decode().ok()
 }
 
+/// The full-size cover behind the small copy at `thumbnail`, square, for the big views. It reads
+/// files and decodes them, so it is for worker threads.
+pub fn full_square(thumbnail: &Path, track: &Path) -> Option<ColorImage> {
+    skratch::library::full_cover(thumbnail, track)
+        .and_then(|bytes| decode(&bytes))
+        .map(|image| colour_image(&square(&image, LARGE)))
+}
+
 pub struct Artwork {
     requests: SyncSender<PathBuf>,
     results: Receiver<Loaded>,
     pending: HashSet<PathBuf>,
-    textures: HashMap<PathBuf, Option<TextureHandle>>,
-    accents: HashMap<PathBuf, Color32>,
-    glows: HashMap<PathBuf, TextureHandle>,
-    order: VecDeque<PathBuf>,
+    covers: HashMap<PathBuf, CachedCover>,
+    /// Oldest first. A cover's last use identifies its place without searching by path.
+    order: BTreeMap<u64, PathBuf>,
+    used_at: u64,
     /// File modification time when each cover was requested, to spot covers that changed on disk.
     stamps: HashMap<PathBuf, Option<SystemTime>>,
     /// Covers asked for since the last `drain`, i.e. roughly what one frame shows.
@@ -86,7 +101,7 @@ impl Artwork {
                             .to_rgba8();
                         let glow = ColorImage::from_rgba_unmultiplied([48, 5], glow.as_raw());
                         let image = colour_image(&image);
-                        let accent = style::dominant(&image);
+                        let accent = style::dominant(image.pixels.iter().copied());
                         (image, accent, glow)
                     });
                 if tx.send((path, image)).is_err() {
@@ -99,10 +114,9 @@ impl Artwork {
             requests,
             results,
             pending: HashSet::new(),
-            textures: HashMap::new(),
-            accents: HashMap::new(),
-            glows: HashMap::new(),
-            order: VecDeque::new(),
+            covers: HashMap::new(),
+            order: BTreeMap::new(),
+            used_at: 0,
             stamps: HashMap::new(),
             touched: 0,
             large: None,
@@ -127,11 +141,10 @@ impl Artwork {
         if self.large.as_ref().is_some_and(|(p, _)| p == path) {
             self.large = None;
         }
-        self.textures.remove(path);
-        self.accents.remove(path);
-        self.glows.remove(path);
+        if let Some(cover) = self.covers.remove(path) {
+            self.order.remove(&cover.used_at);
+        }
         self.stamps.remove(path);
-        self.order.retain(|p| p != path);
     }
 
     pub fn drain(&mut self, ctx: &egui::Context) {
@@ -139,26 +152,39 @@ impl Artwork {
         self.touched = 0;
         while let Ok((path, image)) = self.results.try_recv() {
             self.pending.remove(&path);
-            let texture = image.map(|(image, accent, glow)| {
-                self.accents.insert(path.clone(), accent);
-                let name = format!("glow:{}", path.display());
-                self.glows.insert(
-                    path.clone(),
-                    ctx.load_texture(name, glow, egui::TextureOptions::LINEAR),
-                );
-                ctx.load_texture(path.to_string_lossy(), image, egui::TextureOptions::LINEAR)
-            });
-            self.textures.insert(path.clone(), texture);
-            self.order.push_back(path);
+            let (texture, accent, glow) = match image {
+                Some((image, accent, glow)) => {
+                    let glow = ctx.load_texture(
+                        format!("glow:{}", path.display()),
+                        glow,
+                        egui::TextureOptions::LINEAR,
+                    );
+                    let texture = ctx.load_texture(
+                        path.to_string_lossy(),
+                        image,
+                        egui::TextureOptions::LINEAR,
+                    );
+                    (Some(texture), Some(accent), Some(glow))
+                }
+                None => (None, None, None),
+            };
+            self.used_at += 1;
+            self.covers.insert(
+                path.clone(),
+                CachedCover {
+                    texture,
+                    accent,
+                    glow,
+                    used_at: self.used_at,
+                },
+            );
+            self.order.insert(self.used_at, path);
             // never evict what the last frame showed, or a full page of covers would reload forever
             let limit = KEEP.max(shown * 2);
             while self.order.len() > limit {
-                if let Some(old) = self.order.pop_front() {
-                    self.textures.remove(&old);
-                    self.glows.remove(&old);
-                    self.accents.remove(&old);
-                    self.stamps.remove(&old);
-                }
+                let (_, old) = self.order.pop_first().expect("cache exceeds its limit");
+                self.covers.remove(&old);
+                self.stamps.remove(&old);
             }
         }
     }
@@ -166,15 +192,18 @@ impl Artwork {
     /// The decoded cover, or `None` while it loads or when the file is not an image.
     pub fn texture(&mut self, path: &Path) -> Option<TextureId> {
         self.touched += 1;
-        if let Some(texture) = self.textures.get(path) {
+        if let Some(cover) = self.covers.get_mut(path) {
             // Most recently used goes last, so eviction never takes what is on screen.
-            if self.order.back().map(PathBuf::as_path) != Some(path)
-                && let Some(at) = self.order.iter().position(|p| p == path)
-            {
-                let path = self.order.remove(at).expect("position is in range");
-                self.order.push_back(path);
+            if cover.used_at != self.used_at {
+                let path = self
+                    .order
+                    .remove(&cover.used_at)
+                    .expect("cached cover has an order");
+                self.used_at += 1;
+                cover.used_at = self.used_at;
+                self.order.insert(cover.used_at, path);
             }
-            return texture.as_ref().map(TextureHandle::id);
+            return cover.texture.as_ref().map(TextureHandle::id);
         }
         if !self.pending.contains(path) && self.requests.try_send(path.to_path_buf()).is_ok() {
             self.pending.insert(path.to_path_buf());
@@ -222,9 +251,7 @@ impl Artwork {
             let (tx, rx) = mpsc::channel();
             let (thumb, track, ctx) = (thumbnail.to_path_buf(), track.to_path_buf(), ctx.clone());
             std::thread::spawn(move || {
-                let image = skratch::library::full_cover(&thumb, &track)
-                    .and_then(|bytes| decode(&bytes))
-                    .map(|image| colour_image(&square(&image, LARGE)));
+                let image = full_square(&thumb, &track);
                 let _ = tx.send(image);
                 ctx.request_repaint();
             });
@@ -235,27 +262,37 @@ impl Artwork {
 
     /// The blurred backdrop for a cover that has already been loaded.
     pub fn glow(&self, path: &Path) -> Option<TextureId> {
-        self.glows.get(path).map(TextureHandle::id)
+        self.covers.get(path)?.glow.as_ref().map(TextureHandle::id)
     }
 
     /// True until the cover has been decoded (or found undecodable).
     pub fn loading(&self, path: &Path) -> bool {
-        !self.textures.contains_key(path)
+        !self.covers.contains_key(path)
     }
 
     pub fn accent(&self, path: &Path) -> Option<Color32> {
-        self.accents.get(path).copied()
+        self.covers.get(path)?.accent
     }
 
     /// Paints the cover into `rect`, or a generated sleeve keyed by `seed` when there is none.
     pub fn paint(&mut self, ui: &egui::Ui, rect: egui::Rect, path: Option<&Path>, seed: &str) {
+        self.paint_with_seed(ui, rect, path, || seed);
+    }
+
+    pub fn paint_with_seed<S: AsRef<str>>(
+        &mut self,
+        ui: &egui::Ui,
+        rect: egui::Rect,
+        path: Option<&Path>,
+        seed: impl FnOnce() -> S,
+    ) {
         match path.and_then(|path| self.texture(path)) {
             Some(id) => {
                 egui::Image::new((id, rect.size()))
                     .corner_radius(6.0)
                     .paint_at(ui, rect);
             }
-            None => style::sleeve(ui.painter(), rect, seed),
+            None => style::sleeve(ui.painter(), rect, seed().as_ref()),
         }
     }
 
@@ -269,5 +306,78 @@ impl Artwork {
         let (rect, response) = ui.allocate_exact_size(egui::vec2(size, size), egui::Sense::click());
         self.paint(ui, rect, path, seed);
         response
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn artwork_evicts_in_access_order_including_failed_loads() {
+        let ctx = egui::Context::default();
+        let mut art = Artwork::new(ctx.clone());
+        let paths: Vec<_> = (0..KEEP + 2)
+            .map(|i| PathBuf::from(format!("{i}.png")))
+            .collect();
+        let (loaded, results) = mpsc::sync_channel(paths.len());
+        art.results = results;
+        for path in &paths[..KEEP] {
+            loaded.send((path.clone(), None)).unwrap();
+        }
+        art.drain(&ctx);
+
+        art.texture(&paths[1]);
+        art.texture(&paths[0]);
+        art.texture(&paths[0]); // a repeated hit does not create another entry
+        for path in &paths[KEEP..] {
+            loaded.send((path.clone(), None)).unwrap();
+        }
+        art.drain(&ctx);
+        assert!(!art.loading(&paths[0]));
+        assert!(!art.loading(&paths[1]));
+        assert!(art.loading(&paths[2]));
+        assert!(art.loading(&paths[3]));
+        assert_eq!(art.order.len(), KEEP);
+
+        art.forget(&paths[1]);
+        assert!(art.loading(&paths[1]));
+        assert_eq!(art.order.len(), KEEP - 1);
+    }
+
+    #[test]
+    fn the_sleeve_seed_is_built_only_for_a_fallback() {
+        let ctx = egui::Context::default();
+        let mut art = Artwork::new(ctx.clone());
+        let path = PathBuf::from("cover.png");
+        let color = Color32::WHITE;
+        let (loaded, results) = mpsc::sync_channel(1);
+        art.results = results;
+        loaded
+            .send((
+                path.clone(),
+                Some((
+                    ColorImage::filled([1, 1], color),
+                    color,
+                    ColorImage::filled([1, 1], color),
+                )),
+            ))
+            .unwrap();
+        art.drain(&ctx);
+
+        let mut fallback = false;
+        let _ = ctx.run(egui::RawInput::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                let rect = ui.available_rect_before_wrap();
+                art.paint_with_seed(ui, rect, Some(&path), || -> &str {
+                    panic!("cover is loaded")
+                });
+                art.paint_with_seed(ui, rect, None, || {
+                    fallback = true;
+                    "sleeve"
+                });
+            });
+        });
+        assert!(fallback);
     }
 }

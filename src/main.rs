@@ -10,6 +10,13 @@ mod theme;
 
 use std::path::PathBuf;
 
+/// Every window's app id. A package with its own (Flatpak) sets it, so the desktop matches window
+/// and icon.
+const APP_ID: &str = match option_env!("SKRATCH_APP_ID") {
+    Some(id) => id,
+    None => "skratch",
+};
+
 // On Windows the icon comes from the exe itself (see build.rs), which has every size in it.
 #[cfg(not(windows))]
 fn window_icon() -> eframe::egui::IconData {
@@ -74,8 +81,7 @@ fn main() -> anyhow::Result<()> {
     let viewport = eframe::egui::ViewportBuilder::default()
         .with_inner_size([1360.0, 860.0])
         .with_min_inner_size([900.0, 600.0])
-        // a package with its own app id (Flatpak) sets it, so the desktop matches window and icon
-        .with_app_id(option_env!("SKRATCH_APP_ID").unwrap_or("skratch"))
+        .with_app_id(APP_ID)
         .with_decorations(false)
         .with_transparent(true);
     #[cfg(not(windows))]

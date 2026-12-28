@@ -17,7 +17,7 @@ use std::{
     fs,
     path::{Path, PathBuf},
     sync::{
-        Mutex,
+        Arc, Mutex,
         mpsc::{self, Receiver, Sender},
     },
     time::{Duration, Instant, SystemTime},
@@ -897,7 +897,9 @@ pub struct Lookup {
     /// The lyrics being typed or imported, while the editor is open.
     pub editing: Option<String>,
     /// Rhyme marks for each line of the lyrics in `status`; worked out on first display.
-    pub marks: Option<Vec<Vec<crate::rhyme::Mark>>>,
+    pub marks: Option<Vec<Vec<Option<usize>>>>,
+    /// Parsed line text for the lyrics currently in `status`.
+    pub prepared: Vec<Arc<crate::lyricfx::PreparedLine>>,
     /// Whether most lines of the lyrics in `status` read right to left, so every line sits
     /// against the right edge; worked out on first display.
     pub rtl: Option<bool>,
@@ -948,6 +950,7 @@ impl Default for Lookup {
             scrolled: None,
             editing: None,
             marks: None,
+            prepared: Vec::new(),
             rtl: None,
             picking: None,
             other: mpsc::channel(),
@@ -956,7 +959,26 @@ impl Default for Lookup {
     }
 }
 
+fn prepare_line(text: &str) -> Arc<crate::lyricfx::PreparedLine> {
+    Arc::new(crate::lyricfx::PreparedLine::new(text))
+}
+
 impl Lookup {
+    /// The lyrics panel only needs the prepared lines once it is shown.
+    pub fn prepare_lines(&mut self) -> bool {
+        if !self.prepared.is_empty() {
+            return false;
+        }
+        self.prepared = match &self.status {
+            Status::Found(Lyrics::Plain(text)) => text.lines().map(prepare_line).collect(),
+            Status::Found(Lyrics::Synced(lines)) => {
+                lines.iter().map(|(_, t)| prepare_line(t)).collect()
+            }
+            _ => return false,
+        };
+        !self.prepared.is_empty()
+    }
+
     /// Starts a lookup for `track` if it changed (or `online` was just allowed and the first
     /// answer was "nothing"), and collects a finished one into `status`.
     pub fn update(&mut self, ctx: &egui::Context, track: &Track, dir: &Path, online: Online) {
@@ -975,6 +997,7 @@ impl Lookup {
             self.notes.clear();
             self.scrolled = None;
             self.editing = None;
+            self.prepared.clear();
             self.marks = None;
             self.rtl = None;
             self.spawn(ctx, track.clone(), dir.to_path_buf(), online);
@@ -985,6 +1008,7 @@ impl Lookup {
             }
             self.other_state = match result {
                 Ok(Some((lyrics, origin, link))) => {
+                    self.prepared.clear();
                     self.marks = None;
                     self.rtl = None;
                     self.scrolled = None;
@@ -1001,6 +1025,7 @@ impl Lookup {
         }
         while let Ok((path, _, answer)) = self.rx.try_recv() {
             if self.track.as_deref() == Some(path.as_path()) {
+                self.prepared.clear();
                 self.marks = None;
                 self.rtl = None;
                 self.status = answer.lyrics.map_or(Status::Missing, Status::Found);
@@ -1086,6 +1111,45 @@ impl Lookup {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn prepared_lines_match_fresh_markup_and_keep_the_syllables_and_styles() {
+        use crate::lyricfx::{PreparedLine, parse, syllables};
+
+        let raw = ["{loud|Ride} (our {wave|little} wave)", "سلام عليكم", ""];
+        let mut lookup = Lookup {
+            status: Status::Found(Lyrics::Synced(
+                raw.iter()
+                    .enumerate()
+                    .map(|(i, t)| (i as f64, t.to_string()))
+                    .collect(),
+            )),
+            ..Lookup::default()
+        };
+        assert!(lookup.prepare_lines());
+        let first = Arc::clone(&lookup.prepared[0]);
+        assert!(!lookup.prepare_lines());
+        assert!(Arc::ptr_eq(&first, &lookup.prepared[0]));
+        for (cached, text) in lookup.prepared.iter().zip(raw) {
+            let parsed = parse(text);
+            let plain = parsed.plain();
+            assert_eq!(cached.as_ref(), &PreparedLine::new(text));
+            assert_eq!(cached.parsed, parsed);
+            assert_eq!(
+                cached.syllables,
+                plain
+                    .split_whitespace()
+                    .map(syllables)
+                    .sum::<f32>()
+                    .max(1.0)
+            );
+        }
+        assert_eq!(
+            first.adlibs.iter().filter(|&&adlib| adlib).count(),
+            "(our little wave)".chars().count()
+        );
+        assert!(lookup.prepared[1].starts_rtl);
+    }
+
     #[test]
     fn odd_spaces_and_invisible_characters_become_plain_text() {
         let dirty = "[00:01.00]I\u{2005}can't\u{205f}concentrate\u{200b}\n[00:02.00]he\u{a0}gon'\u{feff} die";

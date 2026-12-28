@@ -3,10 +3,13 @@ use eframe::egui::{
     self, Color32, FontId, Pos2, Response, Sense, TextFormat, Vec2, ecolor::Hsva, text::LayoutJob,
 };
 use skratch::{
-    lyricfx::{self, ITALIC, LOUD, MOVING, RAINBOW, SHAKE, WAVE},
-    rhyme::{self, Mark},
+    lyricfx::{self, ITALIC, LOUD, MOVING, PreparedLine, RAINBOW, SHAKE, WAVE},
+    rhyme,
 };
-use std::{sync::Arc, time::Duration};
+use std::{
+    sync::{Arc, OnceLock},
+    time::Duration,
+};
 
 /// What every line shares for one frame.
 pub struct Look<'a> {
@@ -14,6 +17,7 @@ pub struct Look<'a> {
     pub time: f64,
     /// The song reads right to left: lines with RTL letters all sit against the right edge.
     pub rtl: bool,
+    pub fonts: FontEpoch,
 }
 
 /// One colour per rhyme group.
@@ -28,29 +32,107 @@ pub fn rhyme_color(group: usize) -> Color32 {
 }
 
 /// Rhyme marks for every line of a song, found verse by verse (blank lines divide verses).
-pub fn rhyme_marks(lines: &[String]) -> Vec<Vec<Mark>> {
-    let plain: Vec<String> = lines
-        .iter()
-        .map(|line| lyricfx::parse(line).plain())
-        .collect();
+pub fn rhyme_marks(lines: &[Arc<PreparedLine>]) -> Vec<Vec<Option<usize>>> {
     let mut marks = vec![Vec::new(); lines.len()];
     let mut start = 0;
-    while start < plain.len() {
-        if plain[start].trim().is_empty() {
+    while start < lines.len() {
+        if lines[start].plain.trim().is_empty() {
             start += 1;
             continue;
         }
-        let end = plain[start..]
+        let end = lines[start..]
             .iter()
-            .position(|l| l.trim().is_empty())
-            .map_or(plain.len(), |n| start + n);
-        let verse: Vec<&str> = plain[start..end].iter().map(String::as_str).collect();
+            .position(|l| l.plain.trim().is_empty())
+            .map_or(lines.len(), |n| start + n);
+        let verse: Vec<&str> = lines[start..end]
+            .iter()
+            .map(|line| line.plain.as_str())
+            .collect();
         for (offset, found) in rhyme::mark_verse(&verse).into_iter().enumerate() {
-            marks[start + offset] = found;
+            if !found.is_empty() {
+                marks[start + offset] = verse[offset]
+                    .char_indices()
+                    .map(|(byte, _)| {
+                        found
+                            .iter()
+                            .rfind(|mark| (mark.start..mark.end).contains(&byte))
+                            .map(|mark| mark.group)
+                    })
+                    .collect();
+            }
         }
         start = end;
     }
     marks
+}
+
+/// egui drops its galley cache when it replaces the font atlas or the fonts. An empty job
+/// lets us recognize the same cache across frames without holding on to stale texture positions.
+#[derive(Clone)]
+pub struct FontEpoch {
+    sentinel: Arc<egui::Galley>,
+    dpi: f32,
+    theme: u64,
+}
+
+impl FontEpoch {
+    pub fn new(ctx: &egui::Context) -> Self {
+        Self {
+            sentinel: ctx.fonts_mut(|fonts| fonts.layout_job(LayoutJob::default())),
+            dpi: ctx.pixels_per_point(),
+            theme: crate::theme::generation(),
+        }
+    }
+}
+
+impl PartialEq for FontEpoch {
+    fn eq(&self, other: &Self) -> bool {
+        self.dpi == other.dpi
+            && self.theme == other.theme
+            && Arc::ptr_eq(&self.sentinel, &other.sentinel)
+    }
+}
+
+#[derive(Clone)]
+struct RtlRows {
+    fonts: FontEpoch,
+    font: FontId,
+    text: Arc<str>,
+    wrap: f32,
+    rows: Arc<[String]>,
+}
+
+pub fn rtl_rows(
+    ctx: &egui::Context,
+    id: egui::Id,
+    fonts: &FontEpoch,
+    font: FontId,
+    text: &str,
+    wrap: f32,
+    measure: impl FnMut(&str) -> f32,
+) -> Arc<[String]> {
+    if let Some(saved) = ctx.data(|d| d.get_temp::<RtlRows>(id))
+        && saved.fonts == *fonts
+        && saved.font == font
+        && saved.text.as_ref() == text
+        && saved.wrap == wrap
+    {
+        return saved.rows;
+    }
+    let rows = Arc::from(skratch::rtl::rows(text, wrap, measure));
+    ctx.data_mut(|d| {
+        d.insert_temp(
+            id,
+            RtlRows {
+                fonts: fonts.clone(),
+                font,
+                text: text.into(),
+                wrap,
+                rows: Arc::clone(&rows),
+            },
+        )
+    });
+    rows
 }
 
 struct Piece {
@@ -70,38 +152,6 @@ struct Look1 {
     color: Color32,
     italic: bool,
     rhymed: bool,
-}
-
-/// Rough number of syllables in `word` (vowel groups, minus a silent final e), at least 1.
-fn syllables(word: &str) -> f32 {
-    let lower = word.to_lowercase();
-    let mut count = 0;
-    let mut in_vowel = false;
-    for c in lower.chars() {
-        let vowel = "aeiouy".contains(c);
-        if vowel && !in_vowel {
-            count += 1;
-        }
-        in_vowel = vowel;
-    }
-    if count > 1
-        && lower
-            .trim_end_matches(|c: char| !c.is_alphabetic())
-            .ends_with('e')
-    {
-        count -= 1;
-    }
-    count.max(1) as f32
-}
-
-/// How long a line takes to sing, in syllables, for pacing the sweep.
-pub fn line_syllables(text: &str) -> f32 {
-    lyricfx::parse(text)
-        .plain()
-        .split_whitespace()
-        .map(syllables)
-        .sum::<f32>()
-        .max(1.0)
 }
 
 /// The most a line is scaled up; lines wrap early enough for the scaled text to still fit.
@@ -127,88 +177,88 @@ pub struct Spec {
     pub sweep: Option<(f32, Color32)>,
 }
 
-/// Draws `text` (markup included) wrapped to the available width. `marks` are the rhyme groups
-/// to colour, as byte ranges of the plain text.
-pub fn draw_line(
-    ui: &mut egui::Ui,
-    text: &str,
-    marks: &[Mark],
-    spec: &Spec,
-    look: &Look,
-) -> Response {
-    let (base, color, fade) = (spec.size, spec.color, spec.fade);
-    let width = ui.available_width();
-    // lines far outside the view are not laid out again: their height is remembered
-    let key = egui::Id::new((
-        "lyric-height",
-        text,
-        width as i32,
-        base as i32,
-        spec.display,
-    ));
-    if let Some(height) = ui.data(|d| d.get_temp::<f32>(key)) {
-        let rect = egui::Rect::from_min_size(ui.cursor().min, Vec2::new(width, height));
-        if !ui.clip_rect().expand(300.0).intersects(rect) {
-            return ui.allocate_rect(rect, Sense::click());
-        }
+#[derive(Clone, PartialEq)]
+struct AssemblyKey {
+    fonts: FontEpoch,
+    width: f32,
+    pad: f32,
+    size: f32,
+    color: Color32,
+    display: bool,
+    effects: bool,
+    adlibs: bool,
+    auto_rhyme: bool,
+    rhyme: f32,
+    right: bool,
+}
+
+struct Assembly {
+    pieces: Vec<Piece>,
+    height: f32,
+    any_moving: bool,
+    weights: OnceLock<(Vec<f32>, f32)>,
+}
+
+#[derive(Clone)]
+struct Assembled {
+    line: Arc<PreparedLine>,
+    key: AssemblyKey,
+    layout: Arc<Assembly>,
+}
+
+#[derive(Clone)]
+struct LineHeight(FontEpoch, f32);
+
+pub fn clear_layouts(ctx: &egui::Context) {
+    ctx.data_mut(|data| {
+        data.remove_by_type::<Assembled>();
+        data.remove_by_type::<LineHeight>();
+        data.remove_by_type::<RtlRows>();
+    });
+}
+
+pub fn height_key(text: &str, width: f32, size: f32, display: bool) -> egui::Id {
+    egui::Id::new(("lyric-height", text, width as i32, size as i32, display))
+}
+
+/// A distant line keeps its place in the scroll area even when there is nothing to paint.
+pub fn reserve_hidden(ui: &mut egui::Ui, key: egui::Id, fonts: &FontEpoch) -> Option<Response> {
+    let LineHeight(epoch, height) = ui.data(|d| d.get_temp::<LineHeight>(key))?;
+    if epoch != *fonts {
+        return None;
     }
-    // steps of a tenth, so a fading colour does not make a new layout on every frame
-    let rhyme = (spec.rhyme.clamp(0.0, 1.0) * 10.0).round() / 10.0;
-    let style = look.style;
-    let mut parsed = lyricfx::parse(text);
-    if !style.effects || !spec.effects {
-        parsed.fx.iter_mut().for_each(|fx| *fx = 0);
-    }
-    let count = parsed.chars.len();
-    let plain: String = parsed.chars.iter().collect();
-    let rtl = skratch::rtl::has_rtl(&plain);
-    // a line that reads right to left sits against the right edge, like the singer's script
-    let right = rtl && (look.rtl || skratch::rtl::starts_rtl(&plain));
-    // rhyme group and ad-lib state of every char
-    let mut group: Vec<Option<usize>> = vec![None; count];
-    let mut byte = 0;
-    let starts: Vec<usize> = parsed
-        .chars
-        .iter()
-        .map(|c| {
-            let at = byte;
-            byte += c.len_utf8();
-            at
-        })
-        .collect();
-    for mark in marks {
-        for (i, start) in starts.iter().enumerate() {
-            if (mark.start..mark.end).contains(start) {
-                group[i] = Some(mark.group);
-            }
-        }
-    }
-    let mut adlib = vec![false; count];
-    let mut depth = 0;
-    for (i, c) in parsed.chars.iter().enumerate() {
-        if *c == '(' {
-            depth += 1;
-        }
-        adlib[i] = style.ad_libs && depth > 0;
-        if *c == ')' && depth > 0 {
-            depth -= 1;
-        }
-    }
-    let animate = style.animate;
+    let rect = egui::Rect::from_min_size(ui.cursor().min, Vec2::new(ui.available_width(), height));
+    (!ui.clip_rect().expand(300.0).intersects(rect)).then(|| ui.allocate_rect(rect, Sense::click()))
+}
+
+fn assemble(
+    painter: &egui::Painter,
+    id: egui::Id,
+    line: &PreparedLine,
+    marks: &[Option<usize>],
+    key: &AssemblyKey,
+    rainbow_phase: f32,
+) -> Assembly {
+    let (base, color, rhyme, width, pad, right) = (
+        key.size, key.color, key.rhyme, key.width, key.pad, key.right,
+    );
+    let parsed = &line.parsed;
+    let effect = |i| if key.effects { parsed.fx[i] } else { 0 };
     let char_look = |i: usize| -> Look1 {
-        let fx = parsed.fx[i];
+        let fx = effect(i);
         let mut size = base;
         let mut color = color;
         if fx & LOUD != 0 {
             size *= 1.25;
         }
-        if adlib[i] {
+        let adlib = key.adlibs && line.adlibs[i];
+        if adlib {
             size *= 0.82;
             color = color.gamma_multiply(0.7);
         }
         // a rhyme set by hand beats the dictionary's guess
         let set = match parsed.rhyme[i] {
-            0 => group[i],
+            0 => marks.get(i).copied().flatten(),
             lyricfx::NO_RHYME => None,
             n => Some(usize::from(n) - 1),
         };
@@ -219,42 +269,31 @@ pub fn draw_line(
             color = color.lerp_to_gamma(rhyme_color(g), rhyme);
         }
         if fx & RAINBOW != 0 {
-            let phase = if animate { look.time as f32 * 0.5 } else { 0.0 };
-            color = Hsva::new((i as f32 * 0.06 + phase).fract(), 0.6, 1.0, 1.0).into();
+            color = Hsva::new((i as f32 * 0.06 + rainbow_phase).fract(), 0.6, 1.0, 1.0).into();
         }
         Look1 {
             size,
             color,
-            italic: fx & ITALIC != 0 || adlib[i],
+            italic: fx & ITALIC != 0 || adlib,
             rhymed,
         }
     };
 
-    // words, each with the space after it
-    let mut words: Vec<std::ops::Range<usize>> = Vec::new();
-    let mut from = 0;
-    for i in 0..count {
-        let next_starts_word = i + 1 == count
-            || (parsed.chars[i].is_whitespace() && !parsed.chars[i + 1].is_whitespace());
-        if next_starts_word {
-            words.push(from..i + 1);
-            from = i + 1;
-        }
-    }
-
     let wrap = width / LIVE_SCALE;
-    let painter = ui.painter().clone();
+    let font = |size| {
+        if key.display {
+            crate::style::display(size)
+        } else {
+            FontId::proportional(size)
+        }
+    };
     let layout = |text: String, look: Look1| {
         let mut job = LayoutJob::default();
         job.append(
             &text,
             0.0,
             TextFormat {
-                font_id: if spec.display {
-                    crate::style::display(look.size)
-                } else {
-                    FontId::proportional(look.size)
-                },
+                font_id: font(look.size),
                 color: look.color,
                 italics: look.italic,
                 ..TextFormat::default()
@@ -266,9 +305,7 @@ pub fn draw_line(
     let (mut x, mut y, mut row_h) = (0.0_f32, 0.0_f32, 0.0_f32);
     let mut row_start = 0;
     let mut any_moving = false;
-    // kept clear of the scroll bar, which covers the column's right edge when it shows
-    let pad = ui.spacing().scroll.bar_width;
-    if rtl {
+    if line.rtl {
         // drawn a row at a time in visual order, without effects or rhyme colours
         let look = Look1 {
             size: base,
@@ -276,8 +313,17 @@ pub fn draw_line(
             italic: false,
             rhymed: false,
         };
-        for row in skratch::rtl::rows(&plain, wrap, |s| layout(s.to_owned(), look).size().x) {
-            let galley = layout(row, look);
+        let rows = rtl_rows(
+            painter.ctx(),
+            id.with("rtl"),
+            &key.fonts,
+            font(base),
+            &line.plain,
+            wrap,
+            |s| layout(s.to_owned(), look).size().x,
+        );
+        for row in rows.iter() {
+            let galley = layout(row.clone(), look);
             let size = galley.size();
             let x = if right { width - pad - size.x } else { 0.0 };
             pieces.push(Piece {
@@ -291,11 +337,10 @@ pub fn draw_line(
             y += size.y;
         }
         row_start = pieces.len();
-        words.clear();
     }
-    for word in words {
+    for word in line.words.iter().filter(|_| !line.rtl) {
         let looks: Vec<Look1> = word.clone().map(char_look).collect();
-        let fxs: Vec<u8> = word.clone().map(|i| parsed.fx[i]).collect();
+        let fxs: Vec<u8> = word.clone().map(effect).collect();
         let moving = fxs.iter().any(|fx| fx & (WAVE | SHAKE) != 0);
         any_moving |= fxs.iter().any(|fx| fx & MOVING != 0);
         let uniform = looks.windows(2).all(|w| w[0] == w[1]);
@@ -334,23 +379,109 @@ pub fn draw_line(
         for (galley, fx, index, rhymed) in parts {
             row_h = row_h.max(galley.size().y);
             let size = galley.size().y;
+            let at = Vec2::new(x, y);
+            x += galley.size().x;
             pieces.push(Piece {
                 rhymed,
-                at: Vec2::new(x, y),
+                at,
                 fx,
                 index,
                 size,
-                galley: galley.clone(),
+                galley,
             });
-            x += galley.size().x;
         }
     }
     for piece in &mut pieces[row_start..] {
         piece.at.y += (row_h - piece.galley.size().y) / 2.0;
     }
-    let height = (y + row_h).max(base * 1.3);
-    ui.data_mut(|d| d.insert_temp(key, height));
+    Assembly {
+        pieces,
+        height: (y + row_h).max(base * 1.3),
+        any_moving,
+        weights: OnceLock::new(),
+    }
+}
+
+fn sweep_weights(pieces: &[Piece]) -> (Vec<f32>, f32) {
+    let weights: Vec<f32> = pieces
+        .iter()
+        .map(|p| {
+            let text = p.galley.text();
+            match text.chars().filter(|c| c.is_alphabetic()).count() {
+                0 => 0.05,
+                1 => 0.35,
+                _ => lyricfx::syllables(text),
+            }
+        })
+        .collect();
+    let total = weights.iter().sum::<f32>().max(0.01);
+    (weights, total)
+}
+
+/// Draws a prepared lyric line, wrapping at the width of the scroll area.
+pub fn draw_line(
+    ui: &mut egui::Ui,
+    index: usize,
+    height_id: egui::Id,
+    line: &Arc<PreparedLine>,
+    marks: &[Option<usize>],
+    spec: &Spec,
+    look: &Look,
+) -> Response {
+    let width = ui.available_width();
+    let style = look.style;
+    let animate = style.animate;
+    let fade = spec.fade;
+    let right = line.rtl && (look.rtl || line.starts_rtl);
+    // kept clear of the scroll bar, which covers the column's right edge when it shows
+    let pad = ui.spacing().scroll.bar_width;
+    let key = AssemblyKey {
+        fonts: look.fonts.clone(),
+        width,
+        pad,
+        right,
+        size: spec.size,
+        color: spec.color,
+        display: spec.display,
+        effects: style.effects && spec.effects && !line.rtl,
+        adlibs: style.ad_libs,
+        auto_rhyme: !marks.is_empty(),
+        // steps of a tenth, so fading colours don't make a new layout on every frame
+        rhyme: (spec.rhyme.clamp(0.0, 1.0) * 10.0).round() / 10.0,
+    };
+    let id = ui.make_persistent_id(("lyric-assembly", index));
+    let fresh = |phase| assemble(ui.painter(), id, line, marks, &key, phase);
+    let moving_colour = animate && key.effects && line.parsed.fx.iter().any(|fx| fx & RAINBOW != 0);
+    let assembly = if moving_colour {
+        Arc::new(fresh(look.time as f32 * 0.5))
+    } else if let Some(cached) = ui.data(|d| d.get_temp::<Assembled>(id))
+        && Arc::ptr_eq(&cached.line, line)
+        && cached.key == key
+    {
+        cached.layout
+    } else {
+        let layout = Arc::new(fresh(0.0));
+        ui.data_mut(|d| {
+            d.insert_temp(
+                id,
+                Assembled {
+                    line: Arc::clone(line),
+                    key,
+                    layout: Arc::clone(&layout),
+                },
+            )
+        });
+        layout
+    };
+    let height = assembly.height;
+    ui.data_mut(|d| d.insert_temp(height_id, LineHeight(look.fonts.clone(), height)));
     let (rect, response) = ui.allocate_exact_size(Vec2::new(width, height), Sense::click());
+    // A scaled line, wave and halo can all extend above and below its layout rectangle.
+    let margin = height * 0.4 + 4.0;
+    let clip = ui.clip_rect();
+    if rect.bottom() + margin < clip.top() || rect.top() - margin > clip.bottom() {
+        return response;
+    }
     let time = look.time as f32;
     let mut painter = ui.painter().clone();
     painter.multiply_opacity(fade);
@@ -365,19 +496,17 @@ pub fn draw_line(
         }
     };
     // the sweep: each piece gets a share of the line in proportion to its syllables
-    let weights: Vec<f32> = pieces
-        .iter()
-        .map(|p| {
-            let text = p.galley.text();
-            let letters = text.chars().filter(|c| c.is_alphabetic()).count();
-            match letters {
-                0 => 0.05,
-                1 => 0.35,
-                _ => syllables(text),
-            }
-        })
-        .collect();
-    let total: f32 = weights.iter().sum::<f32>().max(0.01);
+    let weights = spec
+        .sweep
+        .filter(|(progress, _)| *progress > 0.0)
+        .and_then(|_| {
+            assembly.pieces.iter().any(|p| !p.rhymed).then(|| {
+                assembly
+                    .weights
+                    .get_or_init(|| sweep_weights(&assembly.pieces))
+            })
+        });
+    let total = weights.map_or(1.0, |(_, total)| *total);
     let mut before = 0.0;
     let grow = (spec.scale != 1.0).then(|| {
         let edge = if right {
@@ -388,7 +517,8 @@ pub fn draw_line(
         let pivot = Pos2::new(edge, rect.center().y).to_vec2();
         egui::emath::TSTransform::new(pivot - spec.scale * pivot, spec.scale)
     });
-    for (piece, weight) in pieces.iter().zip(&weights) {
+    for (index, piece) in assembly.pieces.iter().enumerate() {
+        let weight = weights.map_or(0.0, |(weights, _)| weights[index]);
         let mut at: Pos2 = rect.min + piece.at;
         if animate {
             if piece.fx & WAVE != 0 {
@@ -433,7 +563,7 @@ pub fn draw_line(
         }
         painter.add(shape);
         // the sung part of this piece, drawn again in its own colour and clipped at the sweep
-        if let Some((progress, sung)) = spec.sweep.filter(|_| !piece.rhymed) {
+        if let Some((progress, sung)) = spec.sweep.filter(|_| weights.is_some() && !piece.rhymed) {
             let done = ((progress * total - before) / weight).clamp(0.0, 1.0);
             if done > 0.0 {
                 let size = piece.galley.size();
@@ -459,8 +589,142 @@ pub fn draw_line(
     if spec.sweep.is_some() && ui.is_rect_visible(rect) {
         ui.ctx().request_repaint();
     }
-    if animate && any_moving && ui.is_rect_visible(rect) {
+    if animate && assembly.any_moving && ui.is_rect_visible(rect) {
         ui.ctx().request_repaint_after(Duration::from_millis(33));
     }
     response
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cached_rhyme_groups_match_the_verses_byte_ranges() {
+        let lines = ["A {wave|night}", "A (light)", "", "A new day", "Find a way"];
+        let prepared = lines.map(|line| Arc::new(PreparedLine::new(line)));
+        let marks = rhyme_marks(&prepared);
+        for verse in [0..2, 3..5] {
+            let plain: Vec<&str> = prepared[verse.clone()]
+                .iter()
+                .map(|p| p.plain.as_str())
+                .collect();
+            for (i, fresh) in rhyme::mark_verse(&plain).iter().enumerate() {
+                for (n, (byte, _)) in plain[i].char_indices().enumerate() {
+                    let group = fresh
+                        .iter()
+                        .rfind(|m| (m.start..m.end).contains(&byte))
+                        .map(|m| m.group);
+                    assert_eq!(marks[verse.start + i].get(n).copied().flatten(), group);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn wrapped_rtl_rows_are_reused_and_match_fresh_wrapping() {
+        let ctx = egui::Context::default();
+        let _ = ctx.run(egui::RawInput::default(), |ctx| {
+            let epoch = FontEpoch::new(ctx);
+            let id = egui::Id::new("rtl-test");
+            let text = "سلام عليكم";
+            let font = FontId::proportional(18.0);
+            let measure = |s: &str| s.chars().count() as f32;
+            for width in [5.0, 20.0] {
+                let rows = rtl_rows(ctx, id, &epoch, font.clone(), text, width, measure);
+                assert_eq!(rows.as_ref(), skratch::rtl::rows(text, width, measure));
+                let cached = rtl_rows(ctx, id, &epoch, font.clone(), text, width, |_| {
+                    panic!("cache miss")
+                });
+                assert!(Arc::ptr_eq(&rows, &cached));
+            }
+        });
+    }
+
+    #[test]
+    fn font_epoch_changes_when_egui_rebuilds_the_atlas() {
+        let ctx = egui::Context::default();
+        let mut old = None;
+        for (max_side, unchanged) in [(2048, false), (2048, true), (1024, false)] {
+            let input = egui::RawInput {
+                max_texture_side: Some(max_side),
+                ..Default::default()
+            };
+            let _ = ctx.run(input, |ctx| {
+                let fonts = FontEpoch::new(ctx);
+                assert_eq!(old.as_ref() == Some(&fonts), unchanged);
+                old = Some(fonts);
+            });
+        }
+    }
+
+    #[test]
+    fn cached_lyrics_and_sweep_paint_the_same_shapes_as_fresh_layout() {
+        let ctx = egui::Context::default();
+        let style = crate::state::LyricStyle::default();
+        let text = "{wave|Light} (from the) {rhyme2|night}";
+        let line = Arc::new(PreparedLine::new(text));
+        let marks = rhyme_marks(&[Arc::clone(&line)]);
+        let spec = Spec {
+            size: 20.0,
+            color: Color32::WHITE,
+            display: false,
+            scale: LIVE_SCALE,
+            fade: 0.9,
+            effects: true,
+            rhyme: 1.0,
+            sweep: Some((0.55, Color32::BLUE)),
+        };
+        let mut last_fonts = None;
+        let mut render = |fresh: bool, dpi: f32| {
+            let mut input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    Pos2::ZERO,
+                    Vec2::new(180.0, 280.0),
+                )),
+                ..Default::default()
+            };
+            input
+                .viewports
+                .get_mut(&egui::ViewportId::ROOT)
+                .unwrap()
+                .native_pixels_per_point = Some(dpi);
+            ctx.run(input, |ctx| {
+                let fonts = FontEpoch::new(ctx);
+                if dpi != 1.0 && !fresh {
+                    assert!(last_fonts.as_ref().is_some_and(|old| old != &fonts));
+                }
+                last_fonts = Some(fonts.clone());
+                let look = Look {
+                    style: &style,
+                    time: 2.0,
+                    rtl: false,
+                    fonts,
+                };
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    let id = ui.make_persistent_id(("lyric-assembly", 0_usize));
+                    let before = ui.data_mut(|d| {
+                        if fresh {
+                            d.remove::<Assembled>(id);
+                        }
+                        d.get_temp::<Assembled>(id)
+                    });
+                    let key = height_key(text, ui.available_width(), spec.size, spec.display);
+                    draw_line(ui, 0, key, &line, &marks[0], &spec, &look);
+                    let entry = ui.data(|d| d.get_temp::<Assembled>(id)).unwrap();
+                    let weights = entry.layout.weights.get().unwrap();
+                    assert_eq!(*weights, sweep_weights(&entry.layout.pieces));
+                    if let Some(before) = before {
+                        assert_eq!(Arc::ptr_eq(&before.layout, &entry.layout), dpi == 1.0);
+                    }
+                });
+            })
+            .shapes
+        };
+        let original = render(true, 1.0);
+        assert_eq!(original, render(false, 1.0));
+        assert_eq!(original, render(true, 1.0));
+        let scaled = render(false, 1.5);
+        assert_eq!(scaled, render(true, 1.5));
+    }
 }

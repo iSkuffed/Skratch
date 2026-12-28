@@ -185,7 +185,7 @@ pub(super) fn changes(ui: &mut egui::Ui, choice: &Choice, has_cover: bool, accen
 impl Skratch {
     /// The cover a song has now, when it has one.
     pub(super) fn cover_of(&mut self, track: &Track) -> Option<TextureId> {
-        let path = track.artwork.as_ref()?;
+        let path = track.cover()?;
         self.art.texture(path)
     }
 }

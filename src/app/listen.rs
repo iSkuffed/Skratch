@@ -1,6 +1,6 @@
 //! Listening: what has been played and rated, the sleep timer, fades and gapless playback, the
 //! background lyrics jobs, the playback settings and the "Tidy Up" page.
-use super::{Action, Skratch, View, scrobble::Scrobbler, shown, tidyrow, time};
+use super::{Action, Skratch, View, popout, scrobble::Scrobbler, shown, tidyrow, time};
 use crate::{
     service::Command,
     state::Show,
@@ -969,60 +969,11 @@ impl Skratch {
             return;
         };
         let accent = self.accent;
-        let (mut open, mut apply, mut cancel) = (true, false, false);
-        egui::Window::new("Clean up titles")
-            .open(&mut open)
-            .default_pos(ctx.content_rect().center() - vec2(420.0, 230.0))
-            .collapsible(false)
-            .default_width(840.0)
-            .show(ctx, |ui| {
-                ui.label(
-                    RichText::new("Artist and title now, and what they become. Untick a song to leave it as it is.")
-                        .size(style::size::SMALL)
-                        .color(style::cream_dim()),
-                );
-                ui.separator();
-                let cell = |ui: &mut egui::Ui, width: f32, text: RichText| {
-                    ui.allocate_ui_with_layout(
-                        vec2(width, 18.0),
-                        egui::Layout::left_to_right(egui::Align::Center),
-                        |ui| {
-                            ui.set_min_size(vec2(width, 18.0));
-                            ui.add(egui::Label::new(text).truncate());
-                        },
-                    );
-                };
-                // artist and title columns, now on the left and after the cleanup on the right
-                let half = ((ui.available_width() - 70.0) / 2.0).max(160.0);
-                let (artist, title) = (half * 0.38, half * 0.62);
-                ui.horizontal(|ui| {
-                    ui.add_space(26.0);
-                    let head = |text: &str| RichText::new(text).size(style::size::SMALL).color(style::cream_dim());
-                    cell(ui, artist, head("Artist now"));
-                    cell(ui, title, head("Title now"));
-                    ui.add_space(18.0);
-                    cell(ui, artist, head("Artist"));
-                    cell(ui, title, head("Title"));
-                });
-                style::scroll()
-                    .id_salt("clean-titles")
-                    .max_height(360.0)
-                    .show_rows(ui, 22.0, rows.len(), |ui, range| {
-                        for item in &mut rows[range] {
-                            ui.horizontal(|ui| {
-                                style::checkbox(ui, &mut item.ticked, "");
-                                cell(ui, artist, RichText::new(&item.old.0).weak());
-                                cell(ui, title, RichText::new(&item.old.1).weak());
-                                ui.label("\u{2192}");
-                                let color = if item.ticked { accent } else { style::cream_dim() };
-                                // an artist that stays the same is not news
-                                let same = item.new.0 == item.old.0;
-                                cell(ui, artist, RichText::new(&item.new.0).color(if same { style::cream_dim() } else { color }));
-                                cell(ui, title, RichText::new(&item.new.1).color(color));
-                            });
-                        }
-                    });
-                ui.separator();
+        let (mut apply, mut cancel) = (false, false);
+        let (size, min) = (vec2(880.0, 560.0), vec2(520.0, 320.0));
+        let right = self.state.look.buttons_right;
+        let open = popout::show(ctx, "Clean up titles", size, min, right, |ui| {
+            popout::footer(ui, "titles-footer", |ui| {
                 let ticked = rows.iter().filter(|r| r.ticked).count();
                 ui.label(format!(
                     "{ticked} of {} songs ticked. Tags are written into the files themselves; filenames stay the same.",
@@ -1038,7 +989,10 @@ impl Skratch {
                 });
                 ui.horizontal(|ui| {
                     if ui
-                        .add_enabled(ticked > 0, egui::Button::new(format!("Apply to {ticked} songs")))
+                        .add_enabled(
+                            ticked > 0,
+                            egui::Button::new(format!("Apply to {ticked} songs")),
+                        )
                         .clicked()
                     {
                         apply = true;
@@ -1048,6 +1002,68 @@ impl Skratch {
                     }
                 });
             });
+            ui.label(
+                    RichText::new("Artist and title now, and what they become. Untick a song to leave it as it is.")
+                        .size(style::size::SMALL)
+                        .color(style::cream_dim()),
+                );
+            ui.separator();
+            let cell = |ui: &mut egui::Ui, width: f32, text: RichText| {
+                ui.allocate_ui_with_layout(
+                    vec2(width, 18.0),
+                    egui::Layout::left_to_right(egui::Align::Center),
+                    |ui| {
+                        ui.set_min_size(vec2(width, 18.0));
+                        ui.add(egui::Label::new(text).truncate());
+                    },
+                );
+            };
+            // artist and title columns, now on the left and after the cleanup on the right
+            let half = ((ui.available_width() - 70.0) / 2.0).max(160.0);
+            let (artist, title) = (half * 0.38, half * 0.62);
+            ui.horizontal(|ui| {
+                ui.add_space(26.0);
+                let head = |text: &str| {
+                    RichText::new(text)
+                        .size(style::size::SMALL)
+                        .color(style::cream_dim())
+                };
+                cell(ui, artist, head("Artist now"));
+                cell(ui, title, head("Title now"));
+                ui.add_space(18.0);
+                cell(ui, artist, head("Artist"));
+                cell(ui, title, head("Title"));
+            });
+            style::scroll()
+                .id_salt("clean-titles")
+                .show_rows(ui, 22.0, rows.len(), |ui, range| {
+                    for item in &mut rows[range] {
+                        ui.horizontal(|ui| {
+                            style::checkbox(ui, &mut item.ticked, "");
+                            cell(ui, artist, RichText::new(&item.old.0).weak());
+                            cell(ui, title, RichText::new(&item.old.1).weak());
+                            ui.label("\u{2192}");
+                            let color = if item.ticked {
+                                accent
+                            } else {
+                                style::cream_dim()
+                            };
+                            // an artist that stays the same is not news
+                            let same = item.new.0 == item.old.0;
+                            cell(
+                                ui,
+                                artist,
+                                RichText::new(&item.new.0).color(if same {
+                                    style::cream_dim()
+                                } else {
+                                    color
+                                }),
+                            );
+                            cell(ui, title, RichText::new(&item.new.1).color(color));
+                        });
+                    }
+                });
+        });
         if apply {
             let edits: Vec<(i64, MetadataEdit)> = rows
                 .iter()

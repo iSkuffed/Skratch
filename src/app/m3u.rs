@@ -42,15 +42,20 @@ fn summary(name: &str, found: usize, missing: usize) -> String {
     }
 }
 
+/// `name` without what a file's name can't have.
+pub(super) fn file_name(name: &str) -> String {
+    name.chars()
+        .map(|c| if "/\\:*?\"<>|".contains(c) { '_' } else { c })
+        .collect()
+}
+
 impl Skratch {
     fn pick_m3u(&mut self, export: Option<(String, Vec<i64>)>) {
         let (tx, rx) = mpsc::channel();
         let saving = export.is_some();
-        let name: String = export.as_ref().map_or_else(String::new, |(name, _)| {
-            name.chars()
-                .map(|c| if "/\\:*?\"<>|".contains(c) { '_' } else { c })
-                .collect()
-        });
+        let name: String = export
+            .as_ref()
+            .map_or_else(String::new, |(name, _)| file_name(name));
         self.m3u = Some(Pending { export, rx });
         let wake = self.wake.clone();
         std::thread::spawn(move || {

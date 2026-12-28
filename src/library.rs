@@ -9,7 +9,7 @@ use lofty::{
 };
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, params};
 use std::{
-    collections::{BTreeMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
     ffi::OsStr,
     fs,
     io::{Cursor, Write},
@@ -365,6 +365,7 @@ impl Library {
         let mut all_found = HashSet::new();
         let mut parse_fallbacks = BTreeMap::<String, usize>::new();
         let mut last_cover = LastCover::default();
+        let mut folder_covers = HashMap::new();
         let now = std::time::SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map_or(0, |since| since.as_secs() as i64);
@@ -466,6 +467,7 @@ impl Library {
                             && cached_artwork_is_fresh(
                                 cached,
                                 file_path.parent().unwrap_or(&source),
+                                &mut folder_covers,
                             )
                     })
                 {
@@ -560,6 +562,7 @@ impl Library {
                         file_path.parent().unwrap_or(&source),
                         &mut last_cover,
                         &mut report,
+                        &mut folder_covers,
                     ),
                 };
                 let artwork_path = match artwork {
@@ -1000,6 +1003,7 @@ fn track_from_row(row: &Row<'_>) -> rusqlite::Result<Track> {
             .and_then(|value| value.try_into().ok()),
         duration: row.get(10)?,
         artwork: row.get::<_, Option<String>>(11)?.map(PathBuf::from),
+        frame: None,
         plays: row.get::<_, i64>(12)?.try_into().unwrap_or(0),
         last_played: row.get(13)?,
         rating: row.get::<_, i64>(14)?.clamp(0, 5) as u8,
@@ -1127,7 +1131,11 @@ fn cached_file(transaction: &Transaction<'_>, path: &str) -> Result<Option<Cache
         .optional()?)
 }
 
-fn cached_artwork_is_fresh(cached: &CachedFile, directory: &Path) -> bool {
+fn cached_artwork_is_fresh(
+    cached: &CachedFile,
+    directory: &Path,
+    folders: &mut HashMap<PathBuf, Vec<(PathBuf, fs::Metadata)>>,
+) -> bool {
     if cached
         .artwork
         .as_ref()
@@ -1141,9 +1149,7 @@ fn cached_artwork_is_fresh(cached: &CachedFile, directory: &Path) -> bool {
             Some(metadata.len().min(i64::MAX as u64) as i64) == cached.artwork_size
                 && Some(modified_ns(&metadata)) == cached.artwork_modified_ns
         }),
-        None => !cover_candidates(directory)
-            .iter()
-            .any(|path| path.is_file()),
+        None => folder_candidates(directory, folders).is_empty(),
     }
 }
 
@@ -1201,27 +1207,39 @@ fn orphan_artwork(transaction: &Transaction<'_>) -> Result<Vec<String>> {
         .collect::<rusqlite::Result<Vec<_>>>()?)
 }
 
+fn folder_candidates<'a>(
+    directory: &Path,
+    folders: &'a mut HashMap<PathBuf, Vec<(PathBuf, fs::Metadata)>>,
+) -> &'a [(PathBuf, fs::Metadata)] {
+    folders.entry(directory.to_owned()).or_insert_with(|| {
+        cover_candidates(directory)
+            .into_iter()
+            .filter_map(|path| {
+                let metadata = fs::metadata(&path).ok()?;
+                metadata.is_file().then_some((path, metadata))
+            })
+            .collect()
+    })
+}
+
 fn folder_artwork(
     directory: &Path,
     last_cover: &mut LastCover,
     report: &mut ScanReport,
+    folders: &mut HashMap<PathBuf, Vec<(PathBuf, fs::Metadata)>>,
 ) -> Option<Artwork> {
-    for path in cover_candidates(directory) {
-        let metadata = match fs::metadata(&path) {
-            Ok(metadata) if metadata.is_file() => metadata,
-            _ => continue,
-        };
-        let bytes = match fs::read(&path) {
+    for (path, metadata) in folder_candidates(directory, folders) {
+        let bytes = match fs::read(path) {
             Ok(bytes) => bytes,
             Err(error) => {
                 push_warning(
                     report,
-                    format!("cannot read folder artwork {}: {error}", path_label(&path)),
+                    format!("cannot read folder artwork {}: {error}", path_label(path)),
                 );
                 continue;
             }
         };
-        let source = match path_text(&path, "folder artwork path") {
+        let source = match path_text(path, "folder artwork path") {
             Ok(path) => path.to_owned(),
             Err(error) => {
                 push_warning(report, format!("{error:#}"));
@@ -1231,7 +1249,7 @@ fn folder_artwork(
         match last_cover.artwork(&bytes, source) {
             Ok(Some(mut artwork)) => {
                 artwork.size = metadata.len().min(i64::MAX as u64) as i64;
-                artwork.modified_ns = modified_ns(&metadata);
+                artwork.modified_ns = modified_ns(metadata);
                 return Some(artwork);
             }
             Ok(None) => {}
@@ -1239,7 +1257,7 @@ fn folder_artwork(
                 report,
                 format!(
                     "cannot decode folder artwork {}: {error:#}",
-                    path_label(&path)
+                    path_label(path)
                 ),
             ),
         }
@@ -1577,5 +1595,20 @@ fn rename_noreplace(source: &Path, destination: &Path) -> std::io::Result<()> {
         Ok(())
     } else {
         Err(std::io::Error::last_os_error())
+    }
+}
+
+#[cfg(test)]
+mod scan_cover_tests {
+    use super::*;
+
+    #[test]
+    fn folder_candidates_are_cached_only_for_the_scan() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut folders = HashMap::new();
+        assert!(folder_candidates(dir.path(), &mut folders).is_empty());
+        fs::write(dir.path().join("cover.jpg"), b"cover").unwrap();
+        assert!(folder_candidates(dir.path(), &mut folders).is_empty());
+        assert_eq!(folder_candidates(dir.path(), &mut HashMap::new()).len(), 1);
     }
 }

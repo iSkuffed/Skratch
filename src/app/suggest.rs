@@ -6,13 +6,13 @@ use eframe::egui::{self, Color32, CornerRadius, Rect, RichText, Sense, Stroke, p
 use skratch::{
     model::{SUGGEST_APPLIED, SUGGEST_NEVER, SUGGEST_NOTHING, Track},
     online,
-    suggest::{self, Applied, Choice, Store},
+    suggest::{self, Applied, Choice, Eligibility, Store},
 };
 use std::{
     collections::{HashMap, HashSet},
     path::Path,
     sync::{Arc, mpsc},
-    time::{Duration, Instant},
+    time::{Duration, Instant, UNIX_EPOCH},
 };
 
 /// Most answers kept for songs that have not been played yet.
@@ -20,6 +20,56 @@ const KEEP: usize = 200;
 
 /// How long the background lookups wait between songs.
 const BETWEEN: Duration = Duration::from_secs(2);
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct SweepInputs {
+    library: u64,
+    next: Option<i64>,
+}
+
+struct IdleSweep {
+    inputs: SweepInputs,
+    retry_at: Option<i64>,
+}
+
+impl IdleSweep {
+    fn valid_for(&self, inputs: SweepInputs, now: i64) -> bool {
+        self.inputs == inputs && self.retry_at.is_none_or(|at| now < at)
+    }
+
+    fn request_retry(&self, ctx: &egui::Context, epoch_age: Duration) {
+        if let Some(at) = self.retry_at {
+            request_retry(ctx, epoch_age, at);
+        }
+    }
+}
+
+fn request_retry(ctx: &egui::Context, epoch_age: Duration, at: i64) {
+    let wait = Duration::from_secs(at as u64).saturating_sub(epoch_age);
+    if Instant::now().checked_add(wait).is_some() {
+        ctx.request_repaint_after(wait);
+    }
+}
+
+fn sweep_candidate<'a>(
+    tracks: impl IntoIterator<Item = &'a Track>,
+    asked: &HashSet<i64>,
+    inputs: SweepInputs,
+    now: i64,
+) -> Result<&'a Track, IdleSweep> {
+    let mut retry_at = None::<i64>;
+    for track in tracks {
+        if asked.contains(&track.id) {
+            continue;
+        }
+        match suggest::eligibility(track, now) {
+            Eligibility::Ready => return Ok(track),
+            Eligibility::RetryAt(at) => retry_at = Some(retry_at.map_or(at, |old| old.min(at))),
+            Eligibility::Ineligible => {}
+        }
+    }
+    Err(IdleSweep { inputs, retry_at })
+}
 
 enum Done {
     Found(i64, Result<Vec<Choice>, String>),
@@ -82,6 +132,7 @@ pub struct Suggest {
     /// After the services failed to answer, nothing is asked until then.
     pause_until: Option<Instant>,
     last_sweep: Instant,
+    idle_sweep: Option<IdleSweep>,
     /// Songs looked up in the background this session.
     pub looked_up: usize,
     /// The Tidy Up page shows the applied fixes instead of the waiting ones.
@@ -118,13 +169,10 @@ impl Suggest {
             failures: 0,
             pause_until: None,
             last_sweep: Instant::now(),
+            idle_sweep: None,
             looked_up: 0,
             show_applied: false,
         }
-    }
-
-    fn paused(&self) -> bool {
-        self.pause_until.is_some_and(|until| Instant::now() < until)
     }
 
     /// Whether this song is being looked up right now.
@@ -149,6 +197,9 @@ impl Skratch {
     fn prune_suggestions(&mut self) {
         let (tracks, by_id) = (&self.tracks, &self.by_id);
         let track = |id: &i64| by_id.get(id).map(|i| &tracks[*i]);
+        let before_entries = self.suggest.store.waiting.len();
+        let before_waiting: usize = self.suggest.store.waiting.values().map(Vec::len).sum();
+        let before_applied = self.suggest.store.applied.len();
         let waiting = &mut self.suggest.store.waiting;
         waiting.retain(|id, choices| {
             let Some(track) = track(id) else {
@@ -168,13 +219,24 @@ impl Skratch {
             self.suggest.asked.insert(id);
         }
         self.suggest.pruned = true;
-        self.save_suggestions();
+        if before_entries != self.suggest.store.waiting.len()
+            || before_waiting
+                != self
+                    .suggest
+                    .store
+                    .waiting
+                    .values()
+                    .map(Vec::len)
+                    .sum::<usize>()
+            || before_applied != self.suggest.store.applied.len()
+        {
+            self.save_suggestions();
+        }
     }
 
     /// Collects finished lookups and starts the next: the song playing first, then (if allowed)
     /// the one lined up next and the rest of the library, one at a time.
     pub(super) fn suggest_tick(&mut self, ctx: &egui::Context) {
-        let now = now_secs();
         if !self.suggest.pruned && !self.tracks.is_empty() {
             self.prune_suggestions();
         }
@@ -188,6 +250,7 @@ impl Skratch {
         while let Ok(done) = self.suggest.rx.try_recv() {
             match done {
                 Done::Found(id, answer) => {
+                    self.suggest.idle_sweep = None;
                     self.suggest.in_flight = self.suggest.in_flight.saturating_sub(1);
                     self.suggest.pending.remove(&id);
                     match answer {
@@ -230,41 +293,78 @@ impl Skratch {
                 }
             }
         }
-        if self.state.suggest_off || self.suggest.paused() {
+        if self.state.suggest_off {
+            self.suggest.idle_sweep = None;
             return;
         }
-        let playing = self
-            .current()
-            .filter(|t| t.id > 0 && suggest::wanted(t, now))
-            .cloned();
-        if let Some(track) = playing.filter(|t| !self.suggest.asked.contains(&t.id)) {
-            self.look_up(track);
+        let instant = Instant::now();
+        if let Some(until) = self.suggest.pause_until
+            && instant < until
+        {
+            ctx.request_repaint_after(until - instant);
+            return;
         }
-        if self.state.suggest_sweep_off
-            || self.suggest.in_flight > 0
+        let epoch_age = UNIX_EPOCH.elapsed().unwrap_or_default();
+        let now = epoch_age.as_secs() as i64;
+        if let Some(track) = self
+            .current()
+            .filter(|t| t.id > 0 && !self.suggest.asked.contains(&t.id))
+        {
+            match suggest::eligibility(track, now) {
+                Eligibility::Ready => self.look_up(track.clone()),
+                Eligibility::RetryAt(at) => request_retry(ctx, epoch_age, at),
+                Eligibility::Ineligible => {}
+            }
+        }
+        if self.state.suggest_sweep_off {
+            self.suggest.idle_sweep = None;
+            return;
+        }
+        if self.suggest.in_flight > 0
             || self.fetch.is_some()
             || self.suggest.store.waiting.len() >= KEEP
-            || self.suggest.last_sweep.elapsed() < BETWEEN
         {
             return;
         }
-        self.suggest.last_sweep = Instant::now();
-        let fit = |t: &&Track| suggest::wanted(t, now) && !self.suggest.asked.contains(&t.id);
-        let next = self
-            .state
-            .queue
-            .peek_next()
-            .and_then(|id| self.by_id.get(&id))
-            .map(|i| &self.tracks[*i])
-            .filter(fit)
-            .or_else(|| self.tracks.iter().find(fit))
-            .cloned();
-        if let Some(track) = next {
-            self.suggest.looked_up += 1;
-            self.look_up(track);
+
+        let inputs = SweepInputs {
+            library: self.service.events.snapshot_generation(),
+            next: self.state.queue.peek_next(),
+        };
+        if let Some(idle) = &self.suggest.idle_sweep
+            && idle.valid_for(inputs, now)
+        {
+            idle.request_retry(ctx, epoch_age);
+            return;
         }
-        // the sweep goes on by itself even when nothing else repaints the window
-        ctx.request_repaint_after(BETWEEN);
+        let remaining = BETWEEN.saturating_sub(instant.duration_since(self.suggest.last_sweep));
+        if !remaining.is_zero() {
+            ctx.request_repaint_after(remaining);
+            return;
+        }
+
+        let next = inputs
+            .next
+            .and_then(|id| self.by_id.get(&id))
+            .map(|i| &self.tracks[*i]);
+        match sweep_candidate(
+            next.into_iter().chain(&self.tracks),
+            &self.suggest.asked,
+            inputs,
+            now,
+        ) {
+            Ok(track) => {
+                let track = track.clone();
+                self.suggest.idle_sweep = None;
+                self.suggest.last_sweep = instant;
+                self.suggest.looked_up += 1;
+                self.look_up(track);
+            }
+            Err(idle) => {
+                idle.request_retry(ctx, epoch_age);
+                self.suggest.idle_sweep = Some(idle);
+            }
+        }
     }
 
     fn look_up(&mut self, track: Track) {
@@ -276,6 +376,7 @@ impl Skratch {
 
     /// Notes the decision on the song here and in the library.
     fn mark_suggested(&mut self, id: i64, state: u8) {
+        self.suggest.idle_sweep = None;
         let now = now_secs();
         if let Some(&i) = self.by_id.get(&id) {
             self.tracks[i].suggest = state;
@@ -304,6 +405,7 @@ impl Skratch {
 
     /// Takes the answer for one song. Returns the cover to download, if one was chosen.
     fn take_answer(&mut self, id: i64, answer: Answer) -> Option<(i64, String)> {
+        self.suggest.idle_sweep = None;
         let track = self.by_id.get(&id).map(|i| self.tracks[*i].clone())?;
         match answer {
             Answer::Skip => {
@@ -705,7 +807,8 @@ impl Skratch {
                     let Some((at, new_cover)) = self.choice_view(ui.ctx(), *id) else {
                         continue;
                     };
-                    let old_cover = self.cover_of(&track);
+                    // the song's own cover, which is the one "Apply" would change
+                    let old_cover = track.artwork.as_ref().and_then(|p| self.art.texture(p));
                     let choices = &self.suggest.store.waiting[id];
                     let count = choices.len();
                     let choice = &choices[at];
@@ -934,4 +1037,61 @@ fn chevron(ui: &mut egui::Ui, way: Way) -> egui::Response {
         Stroke::new(1.6_f32, colour),
     ));
     response.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_idle_sweep_stays_cached_until_inputs_change_or_the_first_retry_is_due() {
+        let now = 1_000_000_000;
+        let inputs = SweepInputs {
+            library: 1,
+            next: None,
+        };
+        let track = |id, at| Track {
+            id,
+            title: format!("Song {id}"),
+            suggest: SUGGEST_NOTHING,
+            suggest_at: Some(at),
+            ..Track::default()
+        };
+        let tracks = [track(1, now), track(2, now - 30), track(3, now - 60)];
+        let asked = HashSet::from([3]);
+        let idle = match sweep_candidate(&tracks, &asked, inputs, now) {
+            Err(idle) => idle,
+            Ok(_) => panic!("nothing eligible"),
+        };
+        let Eligibility::RetryAt(first_retry) = suggest::eligibility(&tracks[1], now) else {
+            panic!("the oldest unasked track should get a retry");
+        };
+        assert_eq!(idle.retry_at, Some(first_retry));
+        assert!(idle.valid_for(inputs, first_retry - 1));
+        assert!(!idle.valid_for(inputs, first_retry));
+        assert!(!idle.valid_for(
+            SweepInputs {
+                library: 2,
+                ..inputs
+            },
+            now
+        ));
+        assert!(!idle.valid_for(
+            SweepInputs {
+                next: Some(2),
+                ..inputs
+            },
+            now
+        ));
+        assert!(matches!(
+            sweep_candidate(&tracks, &asked, inputs, first_retry),
+            Ok(track) if track.id == 2
+        ));
+
+        let all_asked = HashSet::from([1, 2, 3]);
+        assert!(matches!(
+            sweep_candidate(&tracks, &all_asked, inputs, first_retry),
+            Err(IdleSweep { retry_at: None, .. })
+        ));
+    }
 }

@@ -37,6 +37,8 @@ minisign-verify = "0.3.0"
 # winit 0.30.13 with incoming file drops on Wayland, see vendor/winit/VENDORED.md
 [patch.crates-io]
 winit = { path = "vendor/winit" }
+# eframe 0.33.3 that never blocks on a hidden window, see vendor/eframe/VENDORED.md
+eframe = { path = "vendor/eframe" }
 
 [profile.release]
 lto = "thin"

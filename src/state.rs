@@ -1,7 +1,12 @@
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use skratch::queue::Queue;
-use std::{fs, io::Write, path::Path};
+use std::{
+    fs,
+    io::Write,
+    path::Path,
+    time::{Duration, Instant},
+};
 
 /// What the right-hand side of the Now Playing page shows.
 #[derive(Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -582,23 +587,38 @@ impl SavedState {
     }
 
     /// Saves unless nothing changed since the save `last` remembers. This runs every few seconds,
-    /// and a long queue makes the file hundreds of KB, so an idle player writes nothing.
-    pub fn save_changed(&self, path: &Path, last: &mut u64) -> Result<()> {
-        let bytes = serde_json::to_vec(self)?;
+    /// and a long queue makes the file hundreds of KB, so an idle player writes nothing, and one
+    /// that is only playing on (`playing`) writes where it is once in `POSITION_EVERY`.
+    pub fn save_changed(&mut self, path: &Path, last: &mut Saved, playing: bool) -> Result<()> {
+        let position = std::mem::take(&mut self.position);
+        let bytes = serde_json::to_vec(self);
+        self.position = position;
         let mut hasher = std::hash::DefaultHasher::new();
-        std::hash::Hash::hash(&bytes, &mut hasher);
-        let hash = std::hash::Hasher::finish(&hasher);
-        if hash == *last {
+        std::hash::Hash::hash(&bytes?, &mut hasher);
+        let rest = std::hash::Hasher::finish(&hasher);
+        let fresh = |at: Instant| playing && at.elapsed() < POSITION_EVERY;
+        if last
+            .0
+            .is_some_and(|(was, at, written)| was == rest && (at == position || fresh(written)))
+        {
             return Ok(());
         }
+        let bytes = serde_json::to_vec(self)?;
         let mut temp = tempfile::NamedTempFile::new_in(path.parent().context("State directory")?)?;
         temp.write_all(&bytes)?;
         temp.as_file().sync_all()?;
         temp.persist(path).context("Save player state")?;
-        *last = hash;
+        last.0 = Some((rest, position, Instant::now()));
         Ok(())
     }
 }
+
+/// How often the position in a song that just plays on is written down.
+const POSITION_EVERY: Duration = Duration::from_secs(30);
+
+/// What was saved last: a hash of everything but the position, the position, and when.
+#[derive(Default)]
+pub struct Saved(Option<(u64, f64, Instant)>);
 
 #[cfg(test)]
 mod tests {
@@ -612,7 +632,9 @@ mod tests {
         assert_eq!(state.volume, 70.0);
         state.queue.start(vec![1, 2, 3], 1);
         state.position = 42.5;
-        state.save_changed(&path, &mut 0).unwrap();
+        state
+            .save_changed(&path, &mut Saved::default(), false)
+            .unwrap();
         let loaded = SavedState::load(&path).unwrap();
         assert_eq!(loaded.queue.current_id(), Some(2));
         assert_eq!(loaded.position, 42.5);
@@ -643,13 +665,20 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let path = temp.path().join("player.json");
         let mut state = SavedState::load(&path).unwrap();
-        let mut last = 0;
-        state.save_changed(&path, &mut last).unwrap();
+        let mut last = Saved::default();
+        state.save_changed(&path, &mut last, true).unwrap();
         fs::write(&path, b"marker").unwrap();
-        state.save_changed(&path, &mut last).unwrap();
+        state.save_changed(&path, &mut last, true).unwrap();
         assert_eq!(fs::read(&path).unwrap(), b"marker");
+        // playing on is not worth a write every time; stopping there is, and so is anything else
         state.position = 3.0;
-        state.save_changed(&path, &mut last).unwrap();
+        state.save_changed(&path, &mut last, true).unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"marker");
+        state.save_changed(&path, &mut last, false).unwrap();
         assert_eq!(SavedState::load(&path).unwrap().position, 3.0);
+        state.position = 4.0;
+        state.volume = 12.0;
+        state.save_changed(&path, &mut last, true).unwrap();
+        assert_eq!(SavedState::load(&path).unwrap().position, 4.0);
     }
 }

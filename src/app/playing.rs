@@ -296,8 +296,7 @@ impl Skratch {
                 return;
             };
             let art = track
-                .artwork
-                .as_deref()
+                .cover()
                 .and_then(|path| self.art.large(ui.ctx(), path, &track.path));
             let label = style::seed_color(&format!("{}{}", track.artist, track.album));
             self.reveal = self.panel_reveal(ui.ctx());
@@ -437,6 +436,18 @@ impl Skratch {
                         .clicked()
                     {
                         self.action = Some(Action::MovingCover(vec![track.id]));
+                        ui.close();
+                    }
+                    if ui
+                        .add_enabled(
+                            self.can_animate(&[track.id]),
+                            egui::Button::new("Animate Cover...")
+                                .wrap_mode(egui::TextWrapMode::Extend),
+                        )
+                        .on_disabled_hover_text("This song has no cover to animate")
+                        .clicked()
+                    {
+                        self.action = Some(Action::AnimateCover(vec![track.id]));
                         ui.close();
                     }
                 });
@@ -1565,17 +1576,15 @@ impl Skratch {
             style: &shown,
             time: ui.input(|i| i.time),
             rtl: self.lyrics.rtl.unwrap_or(false),
+            fonts: lyricview::FontEpoch::new(ui.ctx()),
         };
-        if self.lyrics.marks.is_none()
-            && shown.rhymes != RhymeShow::Off
-            && let Status::Found(found) = &self.lyrics.status
-        {
-            let texts: Vec<String> = match found {
-                Lyrics::Plain(text) => text.lines().map(String::from).collect(),
-                Lyrics::Synced(lines) => lines.iter().map(|(_, t)| t.clone()).collect(),
-            };
-            self.lyrics.marks = Some(lyricview::rhyme_marks(&texts));
+        if self.lyrics.prepare_lines() {
+            lyricview::clear_layouts(ui.ctx());
         }
+        if self.lyrics.marks.is_none() && shown.rhymes != RhymeShow::Off {
+            self.lyrics.marks = Some(lyricview::rhyme_marks(&self.lyrics.prepared));
+        }
+        let prepared = &self.lyrics.prepared;
         let dim = |text: String| {
             RichText::new(text)
                 .size(style::size::SUBHEAD)
@@ -1622,14 +1631,45 @@ impl Skratch {
                                 },
                                 sweep: None,
                             };
-                            reveal
-                                .show(ui, |ui| lyricview::draw_line(ui, line, found, &spec, &look));
+                            reveal.show(ui, |ui| {
+                                let key = lyricview::height_key(
+                                    line,
+                                    ui.available_width(),
+                                    spec.size,
+                                    spec.display,
+                                );
+                                lyricview::reserve_hidden(ui, key, &look.fonts).unwrap_or_else(
+                                    || {
+                                        lyricview::draw_line(
+                                            ui,
+                                            i,
+                                            key,
+                                            &prepared[i],
+                                            found,
+                                            &spec,
+                                            &look,
+                                        )
+                                    },
+                                )
+                            });
                         }
                     });
             }
             Status::Found(Lyrics::Synced(lines)) => {
                 let current = lines.partition_point(|(t, _)| *t <= now).checked_sub(1);
                 let marks = self.lyrics.marks.as_deref().unwrap_or(&[]);
+                let others = style::theme().lyrics.others;
+                // Offscreen lines only need an animation call when their targets change. egui
+                // measures the rest from that call's time, including when a line scrolls back in.
+                let targets = (current, shown.fade, others.to_bits(), lines.len());
+                let targets_changed = ui.data_mut(|d| {
+                    let key = egui::Id::new("lyric-animation-targets");
+                    let changed = d.get_temp(key) != Some(targets);
+                    if changed {
+                        d.insert_temp(key, targets);
+                    }
+                    changed
+                });
                 style::scroll()
                     .id_salt("lyrics")
                     .max_height(scroll_height)
@@ -1642,28 +1682,41 @@ impl Skratch {
                                 continue;
                             }
                             let here = Some(i) == current;
-                            // every line is laid out the same; the sung one is drawn bigger
-                            let away = current.map_or(1, |c| i.abs_diff(c)) as f32;
-                            let id = egui::Id::new(("lyric-line", i));
-                            let ctx = ui.ctx();
-                            let live = if here { lyricview::LIVE_SCALE } else { 1.0 };
-                            let scale = ctx.animate_value_with_time(id.with(0), live, 0.25);
-                            let others = style::theme().lyrics.others;
-                            let fade = if here {
-                                1.0
-                            } else if shown.fade {
-                                (0.95 - 0.1 * away).max(0.3) * others
-                            } else {
-                                0.8 * others
+                            let display = here && current_face;
+                            let size = 20.0;
+                            let key =
+                                lyricview::height_key(text, ui.available_width(), size, display);
+                            let animate = |ctx: &egui::Context| {
+                                let away = current.map_or(1, |c| i.abs_diff(c)) as f32;
+                                let id = egui::Id::new(("lyric-line", i));
+                                let live = if here { lyricview::LIVE_SCALE } else { 1.0 };
+                                let fade = if here {
+                                    1.0
+                                } else if shown.fade {
+                                    (0.95 - 0.1 * away).max(0.3) * others
+                                } else {
+                                    0.8 * others
+                                };
+                                let reach = if here {
+                                    1.0
+                                } else {
+                                    (1.0 - away / 5.0).max(0.0)
+                                };
+                                let scale = ctx.animate_value_with_time(id.with(0), live, 0.25);
+                                let fade = ctx.animate_value_with_time(id.with(1), fade, 0.25);
+                                let rhyme = ctx.animate_value_with_time(id.with(2), reach, 0.25);
+                                (scale, fade, rhyme)
                             };
-                            let fade = ctx.animate_value_with_time(id.with(1), fade, 0.25);
-                            // rhyme colours fade out with distance from the sung line
-                            let reach = if here {
-                                1.0
-                            } else {
-                                (1.0 - away / 5.0).max(0.0)
-                            };
-                            let rhyme = ctx.animate_value_with_time(id.with(2), reach, 0.25);
+                            if let Some(line) = lyricview::reserve_hidden(ui, key, &look.fonts) {
+                                if targets_changed {
+                                    animate(ui.ctx());
+                                }
+                                if here && self.lyrics.scrolled != current {
+                                    line.scroll_to_me(Some(Align::Center));
+                                }
+                                continue;
+                            }
+                            let (scale, fade, rhyme) = animate(ui.ctx());
                             let found = marks.get(i).map_or(&[][..], Vec::as_slice);
                             let show = match shown.rhymes {
                                 RhymeShow::All => true,
@@ -1673,13 +1726,13 @@ impl Skratch {
                             let found = if show { found } else { &[] };
                             // the sung line fills with its colour as its time runs out
                             let sweep = (here && shown.sweep && self.playing).then(|| {
-                                let words = lyricview::line_syllables(text);
+                                let words = prepared[i].syllables;
                                 let next = lines.get(i + 1).map_or(*time + 5.0, |l| l.0);
                                 let span = (next - time).clamp(0.5, 0.45 * f64::from(words) + 0.6);
                                 (((now - time) / span).clamp(0.0, 1.0) as f32, sung)
                             });
                             let spec = lyricview::Spec {
-                                size: 20.0,
+                                size,
                                 scale,
                                 color: if sweep.is_some() {
                                     unsung
@@ -1688,14 +1741,24 @@ impl Skratch {
                                 } else {
                                     style::cream_dim()
                                 },
-                                display: here && current_face,
+                                display,
                                 fade,
                                 effects: here || !shown.effects_live_only,
                                 rhyme: if show { rhyme } else { 0.0 },
                                 sweep,
                             };
                             let line = reveal
-                                .show(ui, |ui| lyricview::draw_line(ui, text, found, &spec, &look))
+                                .show(ui, |ui| {
+                                    lyricview::draw_line(
+                                        ui,
+                                        i,
+                                        key,
+                                        &prepared[i],
+                                        found,
+                                        &spec,
+                                        &look,
+                                    )
+                                })
                                 .on_hover_cursor(egui::CursorIcon::PointingHand);
                             if line.clicked() {
                                 self.action = Some(Action::Seek(*time));
@@ -1788,7 +1851,7 @@ impl Skratch {
         if kind == Kind::Library {
             self.sort_filter(ui, kind, false);
         }
-        let ids = self.list_ids(kind).to_vec();
+        let ids = self.list_ids(kind);
         ui.horizontal(|ui| {
             let n = ids.len();
             ui.label(format!("{n} track{}", if n == 1 { "" } else { "s" }));
@@ -1803,8 +1866,7 @@ impl Skratch {
         self.list_ids = ids.clone();
         let empty = ids.is_empty();
         let current = self.state.queue.current_id();
-        let at = ids.iter().position(|id| Some(*id) == current);
-        self.visible = ids;
+        self.visible_list = Some(ids);
         if empty {
             let nothing = match (self.narrowed(kind), up_next) {
                 (true, _) => "Nothing matches.",
@@ -1826,7 +1888,7 @@ impl Skratch {
             // was just opened, which always scrolls.
             let stay = self.listed.is_some() && (browsing || now < self.list_hold);
             self.listed = current;
-            if let (false, Some(at)) = (stay, at) {
+            if !stay && let Some(at) = self.list_ids.iter().position(|id| Some(*id) == current) {
                 let stride = 40.0 + ui.spacing().item_spacing.y;
                 let centred = at as f32 * stride + stride / 2.0 - bounds.height() / 2.0;
                 area = area.vertical_scroll_offset(centred.max(0.0));

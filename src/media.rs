@@ -165,7 +165,7 @@ fn metadata_snapshot(track: &Track) -> MetadataSnapshot {
         title: nonempty(&track.title),
         artist: nonempty(&track.artist),
         album: nonempty(&track.album),
-        cover_url: track.artwork.as_deref().and_then(file_url),
+        cover_url: track.cover().and_then(file_url),
         duration: checked_duration(track.duration).ok(),
     }
 }

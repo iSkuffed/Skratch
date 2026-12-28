@@ -80,9 +80,12 @@ fn keep_above(on: bool) {
     });
 }
 
-/// The KWin script that sets "keep above" on the window of the process `pid`.
+/// The KWin script that sets "keep above" on the main window of the process `pid`. Its pop-outs
+/// are titled "... - Skratch".
 fn above_script(pid: u32, on: bool) -> String {
-    format!("for (const w of workspace.windowList()) if (w.pid === {pid}) w.keepAbove = {on};\n")
+    format!(
+        "for (const w of workspace.windowList()) if (w.pid === {pid} && !w.caption.includes(\" - Skratch\")) w.keepAbove = {on};\n"
+    )
 }
 
 impl Skratch {
@@ -135,7 +138,7 @@ impl Skratch {
         let accent = self.accent;
         let art = track
             .as_ref()
-            .and_then(|t| t.artwork.as_deref())
+            .and_then(|t| t.cover())
             .and_then(|path| self.art.texture(path));
 
         let cover = Rect::from_min_size(outline.min + vec2(MARGIN, MARGIN), Vec2::splat(COVER));
@@ -152,6 +155,16 @@ impl Skratch {
                     .as_ref()
                     .map_or_else(String::new, |t| format!("{}{}", t.artist, t.album)),
             ),
+        }
+        // the song's moving or animated cover fades in over the still one
+        let moving = track
+            .as_ref()
+            .and_then(|t| self.moving_cover(&ctx, t, COVER));
+        if let Some((id, mix)) = moving {
+            egui::Image::new((id, cover.size()))
+                .corner_radius(CornerRadius::same(8))
+                .tint(egui::Color32::WHITE.gamma_multiply(mix))
+                .paint_at(ui, cover);
         }
 
         // the window's own two buttons, in the top corner

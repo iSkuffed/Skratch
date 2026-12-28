@@ -80,6 +80,30 @@ impl Square {
 pub struct Moving {
     pub file: String,
     pub square: Square,
+    /// Its first frame is the still cover too, wherever that shows. The song's own cover is
+    /// left as it is and shows again once this is off.
+    #[serde(default)]
+    pub first_frame: bool,
+}
+
+impl Moving {
+    /// Whether this is an animated cover (the effects of `motion` over the still one) rather than
+    /// a video.
+    pub fn is_recipe(&self) -> bool {
+        self.file.ends_with(crate::motion::ENDING)
+    }
+
+    /// The name the first frame of this square of this piece is kept under, if it is to be the
+    /// cover. Another square is another name, so nothing that keeps covers by path is stale.
+    pub fn frame(&self) -> Option<String> {
+        let stem = self
+            .file
+            .strip_suffix(".mp4")
+            .filter(|_| self.first_frame)?;
+        let Square { x, y, side } = self.square;
+        let [x, y, side] = [x, y, side].map(f32::to_bits);
+        Some(format!("{stem}-{x:08x}{y:08x}{side:08x}.png"))
+    }
 }
 
 /// The moving cover of a whole album: every song in it, whenever it was added, that has none of
@@ -335,7 +359,62 @@ pub fn save(source: &Source, clip: Clip, data_dir: &Path, cancel: &AtomicBool) -
     bail!("ffmpeg could not cut that video")
 }
 
-/// Deletes the pieces no song uses any more. Only files `save` named are touched.
+/// Keeps the first frame of the piece, cut to the square, as the picture `moving.frame()` names
+/// in the `moving` folder: a small copy, and a full-size one ending `.full` beside it (see
+/// `library::full_cover`). Gives the small copy's path.
+pub fn save_frame(moving: &Moving, data_dir: &Path) -> Result<PathBuf> {
+    let name = moving.frame().context("this cover keeps no frame")?;
+    let dir = folder(data_dir);
+    let piece = dir.join(&moving.file);
+    let info = video::probe(&piece).context("there is no moving picture in that file")?;
+    let [x, y, w, h] = moving.square.inside(&info).part(&info);
+    let (wide, high) = (info.width as f32, info.height as f32);
+    let side = (w * wide).round().min((h * high).round()).max(2.0);
+    let (left, top) = (
+        (x * wide).round().min(wide - side),
+        (y * high).round().min(high - side),
+    );
+    let small = dir.join(&name);
+    let full_part = tempfile::Builder::new()
+        .prefix(".cut-")
+        .suffix(".png")
+        .tempfile_in(&dir)
+        .context("write into the folder for moving covers")?;
+    let small_part = tempfile::Builder::new()
+        .prefix(".cut-")
+        .suffix(".png")
+        .tempfile_in(&dir)
+        .context("write into the folder for moving covers")?;
+    let full_size = side.min(1024.0) as u32;
+    let small_size = side.min(256.0) as u32;
+    let mut command = Command::new(crate::tools::ffmpeg_tool("ffmpeg"));
+    command.args(["-v", "error", "-nostdin", "-y", "-i"])
+        .arg(piece.canonicalize().context("find the video")?)
+        .arg("-filter_complex")
+        .arg(format!("[0:{}]format=rgb24,crop={side}:{side}:{left}:{top},split=2[a][b];[a]scale={full_size}:{full_size}:flags=lanczos[full];[b]scale={small_size}:{small_size}:flags=lanczos[small]", info.index))
+        .args(["-map", "[full]", "-frames:v", "1"]).arg(full_part.path())
+        .args(["-map", "[small]", "-frames:v", "1"]).arg(small_part.path())
+        .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+    crate::player::die_with_parent(&mut command);
+    crate::tools::hide_window(&mut command);
+    let mut child = command.spawn().context("start ffmpeg")?;
+    let ok = finish(&mut child, &AtomicBool::new(false))?;
+    ensure!(
+        ok && [full_part.path(), small_part.path()]
+            .iter()
+            .all(|p| p.metadata().is_ok_and(|m| m.len() > 0)),
+        "ffmpeg could not take a picture from that video"
+    );
+    // the small copy last: it being there means both are
+    full_part
+        .persist(small.with_extension("full"))
+        .context("keep the first frame")?;
+    small_part.persist(&small).context("keep the first frame")?;
+    Ok(small)
+}
+
+/// Deletes the pieces and first frames no song uses any more. `used` has the names of both
+/// (`Moving::file` and `Moving::frame`). Only files `save` and `save_frame` named are touched.
 pub fn tidy(data_dir: &Path, used: &HashSet<&str>) {
     let Ok(entries) = fs::read_dir(folder(data_dir)) else {
         return;
@@ -343,10 +422,27 @@ pub fn tidy(data_dir: &Path, used: &HashSet<&str>) {
     for entry in entries.flatten() {
         let name = entry.file_name();
         let Some(name) = name.to_str() else { continue };
-        let ours = name
-            .strip_suffix(".mp4")
-            .is_some_and(|stem| !stem.is_empty() && stem.bytes().all(|b| b.is_ascii_digit()));
-        if ours && !used.contains(name) {
+        let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+        // a video, or the recipe of an animated cover
+        let piece = [".mp4", crate::motion::ENDING]
+            .iter()
+            .any(|ending| name.strip_suffix(ending).is_some_and(digits));
+        let frame = name
+            .strip_suffix(".png")
+            .or_else(|| name.strip_suffix(".full"))
+            .filter(|stem| {
+                stem.split_once('-').is_some_and(|(stamp, square)| {
+                    digits(stamp)
+                        && square.len() == 24
+                        && square.bytes().all(|b| b.is_ascii_hexdigit())
+                })
+            });
+        // the full-size copy stays as long as the small one does
+        let unused = match frame {
+            Some(stem) => !used.contains(format!("{stem}.png").as_str()),
+            None => piece && !used.contains(name),
+        };
+        if unused {
             let _ = fs::remove_file(entry.path());
         }
     }
@@ -363,14 +459,14 @@ pub fn sweep(data_dir: &Path) {
         let name = name.to_string_lossy();
         if name.starts_with(".fetch-") {
             let _ = fs::remove_dir_all(entry.path());
-        } else if name.starts_with(".cut-") {
+        } else if name.starts_with(".cut-") || name.starts_with(".tmp") {
             let _ = fs::remove_file(entry.path());
         }
     }
 }
 
 /// Waits for `child`, or stops it once `cancel` is set. Whether it ended well.
-fn finish(child: &mut Child, cancel: &AtomicBool) -> Result<bool> {
+pub(crate) fn finish(child: &mut Child, cancel: &AtomicBool) -> Result<bool> {
     loop {
         if let Some(status) = child.try_wait().context("wait for a helper program")? {
             return Ok(status.success());
@@ -621,6 +717,118 @@ mod tests {
         assert!(left(".cut-a.mp4") && left(".fetch-a"));
         sweep(data.path());
         assert!(left("1.mp4") && !left(".cut-a.mp4") && !left(".fetch-a"));
+    }
+
+    #[test]
+    fn a_save_from_before_first_frames_loads_with_them_off() {
+        let old = r#"{"file":"1.mp4","square":{"x":0.0,"y":0.0,"side":1.0}}"#;
+        let old: Moving = serde_json::from_str(old).unwrap();
+        assert!(!old.first_frame && old.frame().is_none());
+        let on = Moving {
+            first_frame: true,
+            ..old.clone()
+        };
+        let name = on.frame().unwrap();
+        let back: Moving = serde_json::from_str(&serde_json::to_string(&on).unwrap()).unwrap();
+        assert_eq!(back, on);
+        let mut moved = on;
+        moved.square.x = 0.25;
+        assert_ne!(moved.frame().unwrap(), name);
+    }
+
+    #[test]
+    fn tidy_keeps_the_recipes_in_use() {
+        let data = tempfile::tempdir().unwrap();
+        let mut motion = crate::motion::Motion {
+            effects: crate::motion::light_snow(),
+            ..Default::default()
+        };
+        let used = crate::motion::save(&motion, data.path()).unwrap();
+        motion.effects = crate::motion::soft_rain();
+        let gone = crate::motion::save(&motion, data.path()).unwrap();
+        let dir = folder(data.path());
+        fs::write(dir.join("mine.motion"), "x").unwrap();
+        fs::write(dir.join(".tmpAbC123"), "x").unwrap();
+        tidy(data.path(), &HashSet::from([used.as_str()]));
+        assert!(dir.join(&used).exists() && !dir.join(&gone).exists());
+        assert!(dir.join("mine.motion").exists() && dir.join(".tmpAbC123").exists());
+        sweep(data.path());
+        assert!(dir.join(&used).exists() && !dir.join(".tmpAbC123").exists());
+    }
+
+    #[test]
+    fn tidy_keeps_first_frames_in_use_and_deletes_the_rest() {
+        let data = tempfile::tempdir().unwrap();
+        let dir = folder(data.path());
+        fs::create_dir_all(&dir).unwrap();
+        let used = format!("1-{:024x}.png", 1);
+        let full = format!("1-{:024x}.full", 1);
+        let gone = [format!("1-{:024x}.png", 2), format!("1-{:024x}.full", 2)];
+        for name in [&used, &full, &gone[0], &gone[1], "my-art.png"] {
+            fs::write(dir.join(name), "x").unwrap();
+        }
+        tidy(data.path(), &HashSet::from([used.as_str()]));
+        assert!([&used, &full].iter().all(|name| dir.join(name).exists()));
+        assert!(gone.iter().all(|name| !dir.join(name).exists()));
+        assert!(dir.join("my-art.png").exists());
+    }
+
+    #[test]
+    fn the_first_frame_is_cut_to_the_square() {
+        let data = tempfile::tempdir().unwrap();
+        let dir = folder(data.path());
+        fs::create_dir_all(&dir).unwrap();
+        // red on the left half, blue on the right
+        let made = Command::new("ffmpeg")
+            .args([
+                "-v",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "color=red:s=600x600:d=1",
+            ])
+            .args(["-f", "lavfi", "-i", "color=blue:s=600x600:d=1"])
+            .args(["-filter_complex", "hstack", "-c:v", "mpeg4"])
+            .arg(dir.join("1.mp4"))
+            .status();
+        if !made.is_ok_and(|status| status.success()) {
+            return; // no ffmpeg here
+        }
+        for (x, red) in [(0.0, true), (0.5, false)] {
+            let moving = Moving {
+                file: "1.mp4".into(),
+                square: Square {
+                    x,
+                    y: 0.0,
+                    side: 1.0,
+                },
+                first_frame: true,
+            };
+            let small = save_frame(&moving, data.path()).unwrap();
+            let reference = dir.join("reference.png");
+            let left = if red { 0 } else { 600 };
+            for (path, size) in [(small.with_extension("full"), 600), (small, 256)] {
+                let ok = Command::new("ffmpeg")
+                    .args(["-v", "error", "-nostdin", "-y", "-i"])
+                    .arg(dir.join("1.mp4"))
+                    .args(["-map", "0:0", "-frames:v", "1", "-vf"])
+                    .arg(format!(
+                        "format=rgb24,crop=600:600:{left}:0,scale={size}:{size}:flags=lanczos"
+                    ))
+                    .arg(&reference)
+                    .status()
+                    .unwrap();
+                assert!(ok.success());
+                assert_eq!(fs::read(&path).unwrap(), fs::read(&reference).unwrap());
+                let image = image::load_from_memory(&fs::read(path).unwrap())
+                    .unwrap()
+                    .to_rgb8();
+                assert_eq!(image.dimensions(), (size, size));
+                let [r, _, b] = image.get_pixel(100, 100).0;
+                assert_eq!(r > b, red);
+            }
+        }
     }
 
     #[test]

@@ -273,11 +273,66 @@ impl Shortcut {
     }
 }
 
+impl Shortcut {
+    /// Takes this shortcut's key from the frame's input and returns how many times to run it.
+    fn pressed(&self, ctx: &egui::Context) -> usize {
+        let held = self.run.held();
+        let repeated = !held
+            && ctx.input(|i| {
+                i.events.iter().any(|e| {
+                    matches!(e, egui::Event::Key { key, pressed: true, repeat: true, .. } if *key == self.key)
+                })
+            });
+        let mut times = 0;
+        // one call takes one key event, and a held key can bring several per frame
+        while ctx.input_mut(|i| i.consume_key(self.mods, self.key)) {
+            times += 1;
+            if !held {
+                break;
+            }
+        }
+        if repeated { 0 } else { times }
+    }
+}
+
+const PASSED_ON: &str = "keys_passed_on";
+
+/// Runs in a pop-out after its content: the music's keys it left over work there too, from the
+/// main window's next frame.
+pub(super) fn pass_on(ctx: &egui::Context) {
+    if !ctx.input(|i| i.focused) {
+        return;
+    }
+    let typing = ctx.wants_keyboard_input();
+    let mut runs = Vec::new();
+    for shortcut in LIST {
+        let run = shortcut.run;
+        if run.on_top() && run != Run::Search && (!typing || shortcut.typing) {
+            runs.extend(std::iter::repeat_n(run, shortcut.pressed(ctx)));
+        }
+    }
+    if !runs.is_empty() {
+        ctx.data_mut(|d| d.insert_temp(egui::Id::new(PASSED_ON), runs));
+        ctx.request_repaint_of(egui::ViewportId::ROOT);
+    }
+}
+
 impl Skratch {
     /// Handles this frame's keys.
     pub(super) fn shortcuts(&mut self, ctx: &egui::Context) {
-        // keys are for this window only; whatever else has focus (a game, say) keeps its own
-        if self.state.shortcuts_off || !ctx.input(|i| i.focused) {
+        // keys are for Skratch's windows only; whatever else has focus (a game, say) keeps its own
+        if self.state.shortcuts_off {
+            return;
+        }
+        for run in ctx
+            .data_mut(|d| d.remove_temp::<Vec<Run>>(egui::Id::new(PASSED_ON)))
+            .unwrap_or_default()
+        {
+            if !matches!(run, Run::Seek(_)) || self.state.queue.current_id().is_some() {
+                self.run_key(ctx, run);
+            }
+        }
+        if !ctx.input(|i| i.focused) {
             return;
         }
         let typing = ctx.wants_keyboard_input();
@@ -292,20 +347,8 @@ impl Skratch {
             if !usable {
                 continue;
             }
-            let repeated = !run.held()
-                && ctx.input(|i| {
-                    i.events.iter().any(|e| {
-                        matches!(e, egui::Event::Key { key, pressed: true, repeat: true, .. } if *key == shortcut.key)
-                    })
-                });
-            // one call takes one key event, and a held key can bring several per frame
-            while ctx.input_mut(|i| i.consume_key(shortcut.mods, shortcut.key)) {
-                if !repeated {
-                    self.run_key(ctx, run);
-                }
-                if !run.held() {
-                    break;
-                }
+            for _ in 0..shortcut.pressed(ctx) {
+                self.run_key(ctx, run);
             }
         }
     }

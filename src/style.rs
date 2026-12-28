@@ -10,6 +10,7 @@ use eframe::egui::{
 use std::{
     f32::consts::TAU,
     hash::{DefaultHasher, Hash, Hasher},
+    sync::{Arc, LazyLock},
 };
 
 pub const HOME_URL: &str = "https://iskuffed.github.io/Skratch/";
@@ -459,10 +460,10 @@ pub fn seed_color(seed: &str) -> Color32 {
 }
 
 /// A bright colour representing a cover: saturation-weighted average, pulled into a readable range.
-pub fn dominant(image: &ColorImage) -> Color32 {
+pub fn dominant(pixels: impl Iterator<Item = Color32>) -> Color32 {
     let (mut sum, mut weight) = ([0.0_f32; 3], 0.0_f32);
-    for px in image.pixels.iter().step_by(7) {
-        let hsv = Hsva::from(*px);
+    for px in pixels.step_by(7) {
+        let hsv = Hsva::from(px);
         let w = hsv.s * hsv.v * hsv.v + 0.001;
         for (total, channel) in sum.iter_mut().zip([px.r(), px.g(), px.b()]) {
             *total += channel as f32 * w;
@@ -769,6 +770,19 @@ pub struct Seek {
     pub drag_dx: f32,
 }
 
+fn groove_maxima(peaks: &[f32], count: usize) -> Arc<[f32]> {
+    (0..count)
+        .map(|k| {
+            let from = k * peaks.len() / count;
+            let to = ((k + 1) * peaks.len() / count).max(from + 1);
+            peaks[from.min(peaks.len())..to.min(peaks.len())]
+                .iter()
+                .copied()
+                .fold(0.0, f32::max)
+        })
+        .collect()
+}
+
 /// A seek bar drawn as record grooves. Bar heights are the track's loudness (`peaks`, evenly
 /// spaced over the whole track); until it is known the bars sit flat. With `beat` (the bass level,
 /// 0 to 1) the playhead glows, the bars around it follow the bass, and hovering shows a scrub line
@@ -777,7 +791,7 @@ pub fn groove_seek(
     ui: &mut Ui,
     position: f64,
     duration: f64,
-    peaks: &[f32],
+    peaks: &skratch::analysis::Waveform,
     accent: Color32,
     beat: Option<f32>,
 ) -> Seek {
@@ -798,16 +812,9 @@ pub fn groove_seek(
         .map(|pos| ((pos.x - rect.left()) / rect.width()).clamp(0.0, 1.0));
     let head = fraction * n as f32;
     let p = ui.painter();
-    for k in 0..n {
+    let waves = peaks.bars(n, groove_maxima);
+    for (k, &wave) in waves.iter().enumerate() {
         let x = rect.left() + (k as f32 + 0.5) * rect.width() / n as f32;
-        let (from, to) = (
-            k * peaks.len() / n,
-            ((k + 1) * peaks.len() / n).max(k * peaks.len() / n + 1),
-        );
-        let wave = peaks[from.min(peaks.len())..to.min(peaks.len())]
-            .iter()
-            .copied()
-            .fold(0.0, f32::max);
         let mut half = (rect.height() * 0.5 * wave).max(2.0);
         if let Some(beat) = beat {
             // the grooves under the needle swell with the bass
@@ -965,17 +972,7 @@ pub fn title_bar(
     let ctx = ui.ctx().clone();
     let rect = ui.max_rect();
     let maximized = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
-    // leave the outer edge to `resize_edges`
-    let drag_area = rect
-        .shrink2(Vec2::new(6.0, 0.0))
-        .with_min_y(rect.top() + 6.0);
-    let drag = ui.interact(drag_area, ui.id().with("drag"), Sense::click_and_drag());
-    if drag.drag_started_by(PointerButton::Primary) {
-        hand_to_compositor(&ctx, ViewportCommand::StartDrag);
-    }
-    if drag.double_clicked() {
-        ctx.send_viewport_cmd(ViewportCommand::Maximized(!maximized));
-    }
+    move_window(ui, maximized);
     let p = ui.painter().clone();
     let buttons = WindowButtons::new(rect, buttons_right);
     let mark = Rect::from_center_size(
@@ -1052,6 +1049,39 @@ pub fn title_bar(
         response.on_hover_text(settings_tip).clicked(),
         mini.on_hover_text(mini_tip).clicked(),
     )
+}
+
+/// A pop-out's title bar: its name, the window buttons where the main window has them, and the
+/// same dragging and double-clicking.
+pub fn popout_bar(ui: &mut Ui, title: &str, buttons_right: bool) {
+    let rect = ui.max_rect();
+    let maximized = ui.input(|i| i.viewport().maximized.unwrap_or(false));
+    move_window(ui, maximized);
+    ui.painter().text(
+        rect.center(),
+        Align2::CENTER_CENTER,
+        title,
+        FontId::proportional(size::BODY),
+        cream(),
+    );
+    window_buttons(ui, &WindowButtons::new(rect, buttons_right), maximized);
+}
+
+/// Dragging this bar moves the window, double-clicking it maximises.
+fn move_window(ui: &Ui, maximized: bool) {
+    let rect = ui.max_rect();
+    // leave the outer edge to `resize_edges`
+    let area = rect
+        .shrink2(Vec2::new(6.0, 0.0))
+        .with_min_y(rect.top() + 6.0);
+    let drag = ui.interact(area, ui.id().with("drag"), Sense::click_and_drag());
+    if drag.drag_started_by(PointerButton::Primary) {
+        hand_to_compositor(ui.ctx(), ViewportCommand::StartDrag);
+    }
+    if drag.double_clicked() {
+        ui.ctx()
+            .send_viewport_cmd(ViewportCommand::Maximized(!maximized));
+    }
 }
 
 /// A small window with a smaller one in its corner: the mini player's mark.
@@ -1212,7 +1242,13 @@ const RELEASE: &str = "release_after_compositor_grab";
 /// the button release, which would leave egui believing the button is still held.
 pub fn hand_to_compositor(ctx: &Context, command: ViewportCommand) {
     ctx.send_viewport_cmd(command);
-    ctx.data_mut(|d| d.insert_temp(egui::Id::new(RELEASE), true));
+    if ctx.viewport_id() == egui::ViewportId::ROOT {
+        ctx.data_mut(|d| d.insert_temp(egui::Id::new(RELEASE), true));
+    } else {
+        // `raw_input_hook` never runs for a pop-out, so it lets go of the pointer here
+        ctx.stop_dragging();
+        ctx.input_mut(|i| i.pointer = Default::default());
+    }
     ctx.request_repaint();
 }
 
@@ -1415,23 +1451,37 @@ pub fn switch(ui: &mut Ui, on: &mut bool) -> Response {
 }
 
 /// A filled circle whose edge fades out over `soft` points either side of `radius`.
-pub fn soft_disc(centre: Pos2, radius: f32, soft: f32, colour: Color32) -> egui::Shape {
-    const STEPS: u32 = 96;
+pub fn soft_disc(painter: &Painter, centre: Pos2, radius: f32, soft: f32, colour: Color32) {
+    let outer = radius + soft;
+    if !disc_visible(painter, centre, outer) {
+        return;
+    }
     let mut mesh = egui::Mesh::default();
-    let (inner, outer) = ((radius - soft).max(0.0), radius + soft);
+    let inner = (radius - soft).max(0.0);
+    mesh.vertices.reserve(1 + 2 * DISC_STEPS as usize);
+    mesh.indices.reserve(9 * DISC_STEPS as usize);
     mesh.colored_vertex(centre, colour);
-    for i in 0..STEPS {
-        let d = Vec2::angled(i as f32 * TAU / STEPS as f32);
+    for &d in DISC_DIRECTIONS.iter() {
         mesh.colored_vertex(centre + d * inner, colour);
         mesh.colored_vertex(centre + d * outer, Color32::TRANSPARENT);
     }
-    for i in 0..STEPS {
-        let (a, b) = (1 + 2 * i, 1 + 2 * ((i + 1) % STEPS));
+    for i in 0..DISC_STEPS {
+        let (a, b) = (1 + 2 * i, 1 + 2 * ((i + 1) % DISC_STEPS));
         mesh.add_triangle(0, a, b);
         mesh.add_triangle(a, a + 1, b);
         mesh.add_triangle(a + 1, b, b + 1);
     }
-    egui::Shape::mesh(mesh)
+    painter.add(egui::Shape::mesh(mesh));
+}
+
+const DISC_STEPS: u32 = 96;
+static DISC_DIRECTIONS: LazyLock<[Vec2; DISC_STEPS as usize]> =
+    LazyLock::new(|| std::array::from_fn(|i| Vec2::angled(i as f32 * TAU / DISC_STEPS as f32)));
+
+pub fn disc_visible(painter: &Painter, centre: Pos2, outer: f32) -> bool {
+    painter
+        .clip_rect()
+        .intersects(Rect::from_center_size(centre, Vec2::splat(outer * 2.0)))
 }
 
 /// Paints a switch's pill and knob; `t` runs from 0 (off) to 1 (on).
@@ -1787,5 +1837,35 @@ mod tests {
         // out-of-range input stays on the curve's ends
         assert_eq!(drawer_alpha(-3.0), drawer_alpha(0.0));
         assert_eq!(drawer_alpha(5.0), drawer_alpha(1.0));
+    }
+}
+
+#[cfg(test)]
+mod paint_cache_tests {
+    use super::*;
+
+    #[test]
+    fn both_seek_bars_match_fresh_maxima_on_each_revision() {
+        use skratch::analysis::Waveform;
+        for peaks in [vec![], vec![0.7, 0.1, 0.2, 0.5, 0.0], vec![0.1; 256]] {
+            let waveform = Waveform::new(peaks.clone());
+            for count in [16, 120, 0, 2, 16, 120] {
+                let bars = waveform.bars(count, groove_maxima);
+                assert_eq!(bars, groove_maxima(&peaks, count));
+                assert!(Arc::ptr_eq(
+                    &bars,
+                    &waveform.bars(count, |_, _| panic!("cache miss"))
+                ));
+            }
+        }
+    }
+
+    #[test]
+    fn disc_directions_match_the_original_trigonometry() {
+        for (i, saved) in DISC_DIRECTIONS.iter().enumerate() {
+            let direct = Vec2::angled(i as f32 * TAU / DISC_STEPS as f32);
+            assert_eq!(saved.x.to_bits(), direct.x.to_bits());
+            assert_eq!(saved.y.to_bits(), direct.y.to_bits());
+        }
     }
 }

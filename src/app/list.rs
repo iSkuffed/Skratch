@@ -18,6 +18,7 @@ use skratch::{model::Track, playlist::Smart, rtl::rtl_display};
 use std::{
     collections::{HashMap, HashSet},
     path::PathBuf,
+    sync::Arc,
 };
 
 /// How tall a row is, not counting the space between rows.
@@ -105,7 +106,7 @@ impl Stamp {
 struct Entry {
     stamp: Stamp,
     /// The songs, in the order shown.
-    ids: Vec<i64>,
+    ids: Arc<[i64]>,
     /// Each one's place in its queue or playlist (empty for the other lists).
     pos: Vec<usize>,
 }
@@ -120,6 +121,7 @@ struct Drag {
 pub(super) struct Lists {
     epoch: u64,
     map: HashMap<Kind, Entry>,
+    missing_covers: Option<usize>,
     drag: Option<Drag>,
     /// Where the list scrolls to next frame, while a row is dragged near its edge.
     edge: Option<f32>,
@@ -130,7 +132,31 @@ impl Lists {
     pub(super) fn clear(&mut self) {
         self.epoch += 1;
         self.map.clear();
+        self.missing_covers = None;
     }
+
+    pub(super) fn missing_cover_count(&mut self, tracks: &[Track], filtered: &[usize]) -> usize {
+        *self
+            .missing_covers
+            .get_or_insert_with(|| missing_cover_ids(tracks, filtered).count())
+    }
+}
+
+pub(super) fn missing_cover_ids<'a>(
+    tracks: &'a [Track],
+    filtered: &'a [usize],
+) -> impl Iterator<Item = i64> + 'a {
+    filtered
+        .iter()
+        .map(|i| &tracks[*i])
+        .filter(|t| t.artwork.is_none())
+        .map(|t| t.id)
+}
+
+fn selection_span(ids: &[i64], anchor: i64, id: i64) -> Option<&[i64]> {
+    let from = ids.iter().position(|v| *v == anchor)?;
+    let to = ids.iter().position(|v| *v == id)?;
+    Some(&ids[from.min(to)..=from.max(to)])
 }
 
 /// Where a row dragged from `from` ends up when dropped in the gap before row `slot`, or `None`
@@ -253,7 +279,7 @@ impl Skratch {
         };
         Entry {
             stamp: Stamp::default(),
-            ids,
+            ids: ids.into(),
             pos,
         }
     }
@@ -289,14 +315,14 @@ impl Skratch {
     }
 
     /// The songs of a list, in the order shown.
-    pub(super) fn list_ids(&mut self, kind: Kind) -> &[i64] {
-        &self.list(kind).ids
+    pub(super) fn list_ids(&mut self, kind: Kind) -> Arc<[i64]> {
+        Arc::clone(&self.list(kind).ids)
     }
 
     /// Plays a list from the row `at`, in the order shown. It is the whole library, and goes
     /// on following it, unless something is left out.
     pub(super) fn start_list(&mut self, kind: Kind, at: usize) {
-        let ids = self.list(kind).ids.clone();
+        let ids = self.list(kind).ids.to_vec();
         if at >= ids.len() {
             return;
         }
@@ -345,7 +371,7 @@ impl Skratch {
         let ids = self.build(kind, "", sort, desc).ids;
         self.search = search;
         self.state.playlist_show = show;
-        self.start_from(id, Source::Tracks(ids));
+        self.start_from(id, Source::Tracks(ids.to_vec()));
     }
 
     /// Rows of this list can be dragged to new places: the queue, and a playlist in its own
@@ -480,7 +506,7 @@ impl Skratch {
 
     /// A page of songs: the count, Play All, the Select bar and the rows.
     pub(super) fn song_list(&mut self, ui: &mut egui::Ui, kind: Kind) {
-        let ids = self.list(kind).ids.clone();
+        let ids = self.list_ids(kind);
         let n = ids.len();
         ui.horizontal(|ui| {
             ui.label(format!("{n} track{}", if n == 1 { "" } else { "s" }));
@@ -500,7 +526,7 @@ impl Skratch {
                 }
                 Kind::Group(_) => {
                     if ui.button("Find Cover Online...").clicked() {
-                        self.action = Some(Action::FindCover(ids.clone()));
+                        self.action = Some(Action::FindCover(ids.to_vec()));
                     }
                 }
                 Kind::Smart(smart) => {
@@ -698,7 +724,11 @@ impl Skratch {
                 at: row.at,
             });
         }
-        let response = response.on_hover_text(track.path.display().to_string());
+        let response = response.on_hover_ui(|ui| {
+            // as `on_hover_text` does, without making the text for every row
+            ui.set_max_width(ui.spacing().tooltip_width);
+            ui.label(track.path.display().to_string());
+        });
         let painter = ui.painter();
         if selected {
             painter.rect_filled(rect, 8.0, self.accent.gamma_multiply(0.22));
@@ -739,12 +769,13 @@ impl Skratch {
                 );
             }
         }
-        let seed = format!("{}{}", track.artist, track.album);
         let art = egui::Rect::from_min_size(
             rect.left_center() + egui::vec2(6.0 + lead, -16.0),
             egui::vec2(32.0, 32.0),
         );
-        self.art.paint(ui, art, track.artwork.as_deref(), &seed);
+        self.art.paint_with_seed(ui, art, track.cover(), || {
+            format!("{}{}", track.artist, track.album)
+        });
         let painter = ui.painter();
         let text_left = art.right() + 12.0;
         let text = egui::Rect::from_min_max(
@@ -832,13 +863,9 @@ impl Skratch {
                 .shift
                 .then_some(self.anchor)
                 .flatten()
-                .and_then(|anchor| {
-                    let from = self.visible.iter().position(|v| *v == anchor)?;
-                    let to = self.visible.iter().position(|v| *v == id)?;
-                    Some(self.visible[from.min(to)..=from.max(to)].to_vec())
-                });
+                .and_then(|anchor| selection_span(self.visible_list.as_deref()?, anchor, id));
             match range {
-                Some(ids) => self.selected.extend(ids),
+                Some(ids) => self.selected.extend(ids.iter().copied()),
                 None => {
                     if !self.selected.remove(&id) {
                         self.selected.insert(id);
@@ -1003,6 +1030,15 @@ impl Skratch {
                     .clicked()
                 {
                     self.action = Some(Action::MovingCover(ids.to_vec()));
+                    done = true;
+                }
+                if ui
+                    .add_enabled(self.can_animate(ids), egui::Button::new("Animate Cover..."))
+                    .on_hover_text("Draw snow, glow and other effects on the still cover while it plays")
+                    .on_disabled_hover_text("This song has no cover to animate")
+                    .clicked()
+                {
+                    self.action = Some(Action::AnimateCover(ids.to_vec()));
                     done = true;
                 }
                 if ui
@@ -1243,6 +1279,66 @@ fn show_in_folder(paths: &[PathBuf]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shared_queue_ids_keep_their_order_and_duplicates_after_invalidation() {
+        let mut lists = Lists::default();
+        lists.map.insert(
+            Kind::Queue,
+            Entry {
+                ids: Arc::from([7, 2, 7, 4]),
+                pos: vec![0, 2, 3, 4],
+                ..Entry::default()
+            },
+        );
+        let entry = &lists.map[&Kind::Queue];
+        let visible = Arc::clone(&entry.ids);
+        let last_shown = Arc::clone(&entry.ids);
+        assert!(Arc::ptr_eq(&visible, &last_shown));
+        assert_eq!(entry.pos[2], 3);
+
+        lists.clear();
+        assert_eq!(&*last_shown, &[7, 2, 7, 4]);
+        assert_eq!(selection_span(&visible, 4, 7), Some(&visible[..]));
+        assert_eq!(selection_span(&visible, 7, 2), Some(&visible[..2]));
+        let selected: HashSet<_> = visible.iter().copied().collect();
+        assert_eq!(selected, HashSet::from([2, 4, 7]));
+    }
+
+    #[test]
+    fn missing_cover_count_is_lazy_and_invalidated_with_the_filtered_list() {
+        let mut tracks = [
+            Track {
+                id: 7,
+                frame: Some("frame.png".into()),
+                ..Track::default()
+            },
+            Track {
+                id: 2,
+                ..Track::default()
+            },
+            Track {
+                id: 4,
+                artwork: Some("cover.png".into()),
+                ..Track::default()
+            },
+        ];
+        let mut lists = Lists::default();
+        assert_eq!(lists.missing_covers, None);
+        assert_eq!(lists.missing_cover_count(&tracks, &[1, 2, 0]), 2);
+        assert_eq!(
+            missing_cover_ids(&tracks, &[1, 2, 0]).collect::<Vec<_>>(),
+            [2, 7]
+        );
+
+        tracks[0].artwork = Some("cover.png".into());
+        assert_eq!(lists.missing_cover_count(&tracks, &[1, 2, 0]), 2);
+        lists.clear();
+        assert_eq!(lists.missing_covers, None);
+        assert_eq!(lists.missing_cover_count(&tracks, &[1, 2, 0]), 1);
+        lists.clear();
+        assert_eq!(lists.missing_cover_count(&tracks, &[2, 0]), 0);
+    }
 
     #[test]
     fn a_dropped_row_lands_where_the_line_was() {

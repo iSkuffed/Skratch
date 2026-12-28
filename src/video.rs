@@ -10,7 +10,7 @@ use std::{
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
-        mpsc::{self, Receiver, Sender},
+        mpsc::{self, Receiver, Sender, SyncSender},
     },
     time::{Duration, Instant},
 };
@@ -108,6 +108,14 @@ pub struct Frame {
     pub time: f64,
     pub size: [usize; 2],
     pub rgba: Vec<u8>,
+    /// Where `rgba` goes afterwards, for the reader to fill again.
+    recycle: SyncSender<Vec<u8>>,
+}
+
+impl Drop for Frame {
+    fn drop(&mut self) {
+        let _ = self.recycle.try_send(std::mem::take(&mut self.rgba));
+    }
 }
 
 /// A running ffmpeg handing over frames from `from` onwards.
@@ -192,6 +200,7 @@ impl Stream {
         // one waiting frame is enough (the reader holds the next, `ahead` another): at 1080p a frame is
         // 8 MB, and three more waiting was 17 MB for no smoother a picture
         let (tx, frames) = mpsc::sync_channel(1);
+        let (recycle, buffers) = mpsc::sync_channel::<Vec<u8>>(3);
         let ended = Arc::new(AtomicBool::new(false));
         let done = ended.clone();
         let empty = Arc::new(AtomicBool::new(false));
@@ -202,7 +211,7 @@ impl Stream {
             .spawn(move || {
                 let mut n_sent = 0u64;
                 for n in 0u64.. {
-                    let mut rgba = vec![0u8; bytes];
+                    let mut rgba = buffers.try_recv().unwrap_or_else(|_| vec![0u8; bytes]);
                     if pipe.read_exact(&mut rgba).is_err() {
                         break;
                     }
@@ -210,6 +219,7 @@ impl Stream {
                         time: from + n as f64 / f64::from(fps),
                         size: [size.0 as usize, size.1 as usize],
                         rgba,
+                        recycle: recycle.clone(),
                     };
                     if tx.send(frame).is_err() {
                         return;
@@ -269,6 +279,11 @@ impl Stream {
             self.started.elapsed(),
             playing,
         )
+    }
+
+    /// Whether it started so recently that `lost_sync` may still hold back its answer.
+    pub fn is_new(&self) -> bool {
+        self.started.elapsed() < Duration::from_secs(2)
     }
 
     /// ffmpeg ran out without ever giving a picture: it cannot decode this one.
@@ -352,6 +367,27 @@ impl Catalog {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn frames_return_buffers_to_a_bounded_pool() {
+        let (tx, rx) = mpsc::sync_channel(1);
+        let frame = Frame {
+            time: 0.0,
+            size: [1, 1],
+            rgba: vec![1, 2, 3, 255],
+            recycle: tx.clone(),
+        };
+        drop(frame);
+        assert_eq!(rx.try_recv().unwrap(), vec![1, 2, 3, 255]);
+        let _ = tx.try_send(vec![1]);
+        drop(Frame {
+            time: 1.0,
+            size: [1, 1],
+            rgba: vec![2],
+            recycle: tx,
+        });
+        assert_eq!(rx.try_recv().unwrap(), vec![1]);
+    }
 
     #[test]
     fn cover_art_streams_are_not_video() {

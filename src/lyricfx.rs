@@ -60,6 +60,84 @@ impl Parsed {
     }
 }
 
+/// The parts of a line that stay the same as it fades, moves or changes colour.
+#[derive(Debug, PartialEq)]
+pub struct PreparedLine {
+    pub parsed: Parsed,
+    pub plain: String,
+    pub words: Vec<std::ops::Range<usize>>,
+    pub adlibs: Vec<bool>,
+    pub rtl: bool,
+    pub starts_rtl: bool,
+    pub syllables: f32,
+    pub rainbow: bool,
+}
+
+impl PreparedLine {
+    pub fn new(text: &str) -> Self {
+        let parsed = parse(text);
+        let plain = parsed.plain();
+        let rtl = crate::rtl::has_rtl(&plain);
+        let starts_rtl = rtl && crate::rtl::starts_rtl(&plain);
+        let syllables = plain
+            .split_whitespace()
+            .map(syllables)
+            .sum::<f32>()
+            .max(1.0);
+        let mut words = Vec::new();
+        let mut adlibs = Vec::with_capacity(parsed.chars.len());
+        let (mut from, mut depth) = (0, 0);
+        for (i, &c) in parsed.chars.iter().enumerate() {
+            if c == '(' {
+                depth += 1;
+            }
+            adlibs.push(depth > 0);
+            if c == ')' && depth > 0 {
+                depth -= 1;
+            }
+            if i + 1 == parsed.chars.len()
+                || (c.is_whitespace() && !parsed.chars[i + 1].is_whitespace())
+            {
+                words.push(from..i + 1);
+                from = i + 1;
+            }
+        }
+        let rainbow = parsed.fx.iter().any(|fx| fx & RAINBOW != 0);
+        Self {
+            parsed,
+            plain,
+            words,
+            adlibs,
+            rtl,
+            starts_rtl,
+            syllables,
+            rainbow,
+        }
+    }
+}
+
+/// Rough number of syllables in `word` (vowel groups, minus a silent final e), at least 1.
+pub fn syllables(word: &str) -> f32 {
+    let lower = word.to_lowercase();
+    let mut count = 0;
+    let mut in_vowel = false;
+    for c in lower.chars() {
+        let vowel = "aeiouy".contains(c);
+        if vowel && !in_vowel {
+            count += 1;
+        }
+        in_vowel = vowel;
+    }
+    if count > 1
+        && lower
+            .trim_end_matches(|c: char| !c.is_alphabetic())
+            .ends_with('e')
+    {
+        count -= 1;
+    }
+    count.max(1) as f32
+}
+
 /// `{name,name|text}` at char `i` of `chars`: effects, rhyme, and where the text starts and ends.
 fn tag(chars: &[char], i: usize) -> Option<(u8, u8, usize, usize)> {
     let bar = chars[i + 1..]

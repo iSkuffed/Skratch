@@ -34,19 +34,31 @@ static DATA: &str = include_str!("../assets/rhymes.txt");
 /// File layout: tail count, that many tail lines, then sorted `word code` lines
 /// (code = base-36 index into the tails).
 struct Dict {
-    tails: Vec<&'static str>,
-    words: Vec<&'static str>,
+    tails: Vec<u32>,
+    words: Vec<u32>,
+}
+
+fn line_at(offset: u32) -> &'static str {
+    DATA[offset as usize..].lines().next().unwrap_or("")
 }
 
 fn dict() -> &'static Dict {
     static D: OnceLock<Dict> = OnceLock::new();
     D.get_or_init(|| {
-        let mut it = DATA.lines();
-        let n: usize = it.next().and_then(|l| l.parse().ok()).unwrap_or(0);
-        let tails = it.by_ref().take(n).collect();
+        let mut offset = 0usize;
+        let mut lines = DATA.split_inclusive('\n').map(|line| {
+            let start = u32::try_from(offset).expect("rhyme dictionary exceeds 4 GiB");
+            offset += line.len();
+            start
+        });
+        let n: usize = lines
+            .next()
+            .and_then(|i| line_at(i).parse().ok())
+            .unwrap_or(0);
+        let tails = lines.by_ref().take(n).collect();
         Dict {
             tails,
-            words: it.collect(),
+            words: lines.collect(),
         }
     })
 }
@@ -55,10 +67,12 @@ fn lookup(word: &str) -> Option<&'static str> {
     let d = dict();
     let i = d
         .words
-        .binary_search_by(|l| l.split(' ').next().unwrap_or("").cmp(word))
+        .binary_search_by(|offset| line_at(*offset).split(' ').next().unwrap_or("").cmp(word))
         .ok()?;
-    let code = d.words[i].split(' ').nth(1)?;
-    d.tails.get(usize::from_str_radix(code, 36).ok()?).copied()
+    let code = line_at(d.words[i]).split(' ').nth(1)?;
+    d.tails
+        .get(usize::from_str_radix(code, 36).ok()?)
+        .map(|offset| line_at(*offset))
 }
 
 /// Words that are never *internal* rhyme candidates (they still count at a line end).
@@ -492,6 +506,13 @@ pub fn mark_verse(lines: &[&str]) -> Vec<Vec<Mark>> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn offsets_find_expected_words() {
+        assert_eq!(super::lookup("mine"), super::lookup("fine"));
+        assert!(super::lookup("mine").is_some());
+        assert!(super::lookup("notarealdictionarywordxyz").is_none());
+    }
+
     use super::*;
 
     fn words<'a>(line: &'a str, marks: &[Mark]) -> Vec<&'a str> {

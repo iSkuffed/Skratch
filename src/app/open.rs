@@ -371,7 +371,7 @@ impl Skratch {
             state.queue.retain(|id| id > 0);
             kept
         });
-        let result = state.save_changed(&self.state_path, &mut self.saved);
+        let result = state.save_changed(&self.state_path, &mut self.saved, self.playing);
         if let Some((queue, position)) = live {
             state.queue = queue;
             state.position = position;

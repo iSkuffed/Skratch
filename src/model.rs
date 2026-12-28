@@ -15,6 +15,10 @@ pub struct Track {
     pub disc_number: Option<u32>,
     pub duration: f64,
     pub artwork: Option<PathBuf>,
+    /// A picture the app shows instead of `artwork`: the first frame of a moving cover. Never
+    /// saved, and `artwork` stays what the file, its folder or the library has.
+    #[serde(skip)]
+    pub frame: Option<PathBuf>,
     /// Times it has been played through (kept in the library database, not the file).
     #[serde(default)]
     pub plays: u32,
@@ -36,6 +40,11 @@ pub struct Track {
 }
 
 impl Track {
+    /// The still cover to show. Whatever writes, looks for or suggests covers reads `artwork`.
+    pub fn cover(&self) -> Option<&std::path::Path> {
+        self.frame.as_deref().or(self.artwork.as_deref())
+    }
+
     /// Whether every word of `query` (lowercase) is somewhere in the title, artist, album,
     /// album artist, genre or file path, each word in any of them.
     pub fn matches(&self, query: &str) -> bool {
@@ -119,5 +128,21 @@ mod tests {
         for query in ["lamps missing", "drivethe"] {
             assert!(!track.matches(query), "{query:?}");
         }
+    }
+
+    #[test]
+    fn a_frame_covers_the_artwork_without_replacing_it() {
+        let mut track = Track {
+            artwork: Some("own.png".into()),
+            frame: Some("1-frame.png".into()),
+            ..Track::default()
+        };
+        assert_eq!(track.cover(), Some("1-frame.png".as_ref()));
+        assert_eq!(track.artwork.as_deref(), Some("own.png".as_ref()));
+        // never saved with the song
+        let saved = serde_json::to_string(&track).unwrap();
+        assert!(!saved.contains("frame"));
+        track.frame = None;
+        assert_eq!(track.cover(), Some("own.png".as_ref()));
     }
 }

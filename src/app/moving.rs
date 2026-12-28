@@ -1,7 +1,7 @@
 //! Moving covers on the app's side: the window that makes one (a link or a file, then the square
 //! to show and the songs to use it for) and the loop that plays one in place of the cover on
 //! Now Playing. The pieces themselves are cut by `skratch::moving`.
-use super::{Skratch, group_key};
+use super::{Skratch, group_key, popout};
 use crate::style;
 use eframe::egui::{self, CursorIcon, Rect, RichText, Sense, Vec2, pos2, vec2};
 use skratch::{
@@ -18,12 +18,10 @@ use std::{
         atomic::{AtomicBool, Ordering},
         mpsc::{self, Receiver, Sender},
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 /// The widest the video is shown in the window, and the tallest.
-const SHOWN: f32 = 600.0;
-const SHOWN_HIGH: f32 = 400.0;
 /// The side of the live preview.
 const PREVIEW: f32 = 170.0;
 /// Seconds a moving cover takes to fade in over the still one.
@@ -44,9 +42,9 @@ enum Msg {
 }
 
 /// A way to choose the songs the cover is for.
-struct Choice {
-    label: String,
-    ids: Vec<i64>,
+pub(super) struct Choice {
+    pub(super) label: String,
+    pub(super) ids: Vec<i64>,
     /// The album itself, with the songs it gets later.
     album: Option<(String, String)>,
 }
@@ -88,6 +86,11 @@ struct Window {
     /// The first song's saved cover, until another video is looked for.
     reuse: Option<Moving>,
     pick: Option<Pick>,
+    /// The first frame is to be the still cover too.
+    first_frame: bool,
+    /// Asking whether the video may take an animated cover's place, and the answer yes.
+    asking: bool,
+    replace: bool,
 }
 
 impl Drop for Window {
@@ -136,8 +139,6 @@ struct Env {
     yt_dlp: bool,
     last: Option<Square>,
     wake: Arc<dyn Fn() + Send + Sync>,
-    width: f32,
-    height: f32,
 }
 
 /// What a grab of the square does: moves it, or pulls one corner (-1 for the left or top side,
@@ -257,7 +258,7 @@ impl Pick {
         if let Some(frame) = self.stream.as_mut().and_then(|s| s.frame_at(now)) {
             let image = egui::ColorImage::from_rgba_unmultiplied(frame.size, &frame.rgba);
             match &mut self.texture {
-                Some(texture) => texture.set(image, egui::TextureOptions::LINEAR),
+                Some(texture) => super::video::update_texture(texture, image),
                 none => {
                     *none =
                         Some(ctx.load_texture("moving-pick", image, egui::TextureOptions::LINEAR))
@@ -482,9 +483,46 @@ fn follow_albums(covers: &mut Vec<AlbumMoving>, tracks: &[Track]) {
     });
 }
 
+/// Gives the songs or the album of `choice` the cover, or takes theirs away.
+fn assign<'a>(
+    songs: &mut BTreeMap<i64, Moving>,
+    albums: &mut Vec<AlbumMoving>,
+    choice: &Choice,
+    cover: Option<Moving>,
+    track: impl Fn(i64) -> Option<&'a Track>,
+) {
+    if let Some(key) = &choice.album {
+        songs.retain(|id, _| !choice.ids.contains(id));
+        albums.retain(|a| a.key != *key);
+        if let Some(cover) = cover {
+            albums.push(AlbumMoving {
+                key: key.clone(),
+                cover,
+                ids: choice.ids.clone(),
+            });
+        }
+        return;
+    }
+    for &id in &choice.ids {
+        songs.remove(&id);
+        let own = cover.clone().or_else(|| {
+            // still on an album that has one, so it has to be left out of it
+            let key = track(id).and_then(album_key)?;
+            let album = albums.iter().find(|a| a.key == key)?;
+            Some(Moving {
+                file: String::new(),
+                ..album.cover.clone()
+            })
+        });
+        if let Some(own) = own {
+            songs.insert(id, own);
+        }
+    }
+}
+
 /// The ways to choose the songs the cover is for: the songs picked, and the whole album the first
 /// of them is on. Never empty.
-fn choices(picked: &[i64], tracks: &[Track]) -> Vec<Choice> {
+pub(super) fn choices(picked: &[i64], tracks: &[Track]) -> Vec<Choice> {
     let mut list = vec![Choice {
         label: match picked.len() {
             1 => "This song".to_owned(),
@@ -516,7 +554,6 @@ impl Window {
     /// The first step: a link or a file.
     fn link_ui(&mut self, ui: &mut egui::Ui, env: &Env) -> Act {
         let mut act = Act::None;
-        ui.set_min_width(460.0);
         ui.label(format!(
             "Pick a short video to be the cover of {}.",
             self.what
@@ -587,21 +624,50 @@ impl Window {
     /// The second step: the square, the piece, and the songs.
     fn pick_ui(&mut self, ui: &mut egui::Ui, env: &Env) -> Act {
         let mut act = Act::None;
+        let busy = self.working;
+        popout::footer(ui, "moving-footer", |ui| {
+            if let Act::Stop = self.status_ui(ui, env) {
+                act = Act::Stop;
+            }
+            ui.horizontal(|ui| {
+                if ui.add_enabled(!busy, egui::Button::new("Save")).clicked() {
+                    act = Act::Save;
+                }
+                if ui
+                    .add_enabled(!busy, egui::Button::new("Use Another Video..."))
+                    .clicked()
+                {
+                    act = Act::Another;
+                }
+                if self.pick.as_ref().is_some_and(|p| p.reused)
+                    && ui
+                        .add_enabled(
+                            !busy,
+                            egui::Button::new(
+                                RichText::new("Remove Moving Cover").color(style::danger()),
+                            ),
+                        )
+                        .on_hover_text("Takes the moving cover away from the songs chosen above")
+                        .clicked()
+                {
+                    act = Act::Remove;
+                }
+            });
+        });
         let Some(pick) = self.pick.as_mut() else {
             return act;
         };
         let info = pick.source.info;
-        let room = (env.width - 330.0).clamp(280.0, SHOWN);
-        let scale = (room / info.width as f32).min(SHOWN_HIGH / info.height as f32);
+        // the video grows with the window, and leaves room for the preview and the settings
+        let room = (ui.available_size() - vec2(PREVIEW + 30.0, 230.0)).max(vec2(280.0, 160.0));
+        let scale = (room.x / info.width as f32).min(room.y / info.height as f32);
         let size = vec2(info.width as f32 * scale, info.height as f32 * scale);
-        ui.set_min_width(size.x + PREVIEW + 40.0);
         ui.label(format!(
             "Choose the square of the picture that is the cover of {}.",
             self.what
         ));
-        let busy = self.working;
         ui.add_enabled_ui(!busy, |ui| {
-            style::scroll().max_height(env.height).show(ui, |ui| {
+            style::scroll().show(ui, |ui| {
                 ui.horizontal_top(|ui| {
                     pick.board(ui, size, env);
                     ui.vertical(|ui| {
@@ -621,7 +687,7 @@ impl Window {
                     });
                 });
                 if !pick.reused {
-                    ui.spacing_mut().slider_width = size.x - 60.0;
+                    ui.spacing_mut().slider_width = (ui.available_width() - 160.0).max(200.0);
                     let (found, duration) = (pick.found, pick.source.duration);
                     let clip = &mut pick.clip;
                     ui.add(
@@ -666,34 +732,16 @@ impl Window {
                         ui.radio_value(&mut self.chosen, i, &choice.label);
                     }
                 }
+                ui.add_space(4.0);
+                style::checkbox(
+                    ui,
+                    &mut self.first_frame,
+                    "Use its first frame as the still cover too",
+                )
+                .on_hover_text(
+                    "In lists, on album pages and everywhere else. Your own cover is not changed: untick this to get it back.",
+                );
             });
-        });
-        if let Act::Stop = self.status_ui(ui, env) {
-            act = Act::Stop;
-        }
-        ui.horizontal(|ui| {
-            if ui.add_enabled(!busy, egui::Button::new("Save")).clicked() {
-                act = Act::Save;
-            }
-            if ui
-                .add_enabled(!busy, egui::Button::new("Use Another Video..."))
-                .clicked()
-            {
-                act = Act::Another;
-            }
-            if self.pick.as_ref().is_some_and(|p| p.reused)
-                && ui
-                    .add_enabled(
-                        !busy,
-                        egui::Button::new(
-                            RichText::new("Remove Moving Cover").color(style::danger()),
-                        ),
-                    )
-                    .on_hover_text("Takes the moving cover away from the songs chosen above")
-                    .clicked()
-            {
-                act = Act::Remove;
-            }
         });
         act
     }
@@ -734,6 +782,20 @@ pub struct Covers {
     window: Option<Window>,
     play: Play,
     pub(super) back: Back,
+    frames: Frames,
+}
+
+/// A first frame's name, and whether it was made.
+type Made = (String, bool);
+
+/// The first frames that serve as still covers, made off the UI thread.
+#[derive(Default)]
+struct Frames {
+    /// Names being made, and those that could not be, which are not tried again.
+    asked: HashSet<String>,
+    failed: HashSet<String>,
+    /// Where the workers report: the name, and whether it was made.
+    channel: Option<(Sender<Made>, Receiver<Made>)>,
 }
 
 /// How often the moving background changes, in seconds. It is a blur, so this looks smooth.
@@ -757,6 +819,10 @@ pub(super) struct Back {
     mix: f32,
     /// Now Playing was drawn since the last frame, so it should move.
     pub(super) seen: bool,
+    /// The texture is behind `clock` and `mix`.
+    dirty: bool,
+    /// Nothing showed it the last time round.
+    hidden: bool,
 }
 
 /// The pictures of a moving background, ready to show.
@@ -776,10 +842,7 @@ impl Loop {
         let (w, h) = tiny.size;
         let size = [w as usize, h as usize];
         let all = tiny.frames.iter().flat_map(|f| f.chunks_exact(4));
-        let all: Vec<_> = all
-            .map(|p| egui::Color32::from_rgb(p[0], p[1], p[2]))
-            .collect();
-        let accent = style::dominant(&egui::ColorImage::new([size[0], all.len() / size[0]], all));
+        let accent = style::dominant(all.map(|p| egui::Color32::from_rgb(p[0], p[1], p[2])));
         let frames = tiny.frames.into_iter().filter_map(|rgba| {
             let picture = image::RgbaImage::from_raw(w, h, rgba)?;
             let mut pixels = super::themes::soften(picture, blur, saturation).pixels;
@@ -838,7 +901,7 @@ fn calm(px: egui::Color32) -> egui::Color32 {
 
 impl Skratch {
     /// The song's own moving cover, or else its album's.
-    fn moving_of(&self, track: &Track) -> Option<&Moving> {
+    pub(super) fn moving_of(&self, track: &Track) -> Option<&Moving> {
         match self.state.moving.get(&track.id) {
             Some(own) => Some(own).filter(|own| !own.file.is_empty()),
             None => {
@@ -867,6 +930,7 @@ impl Skratch {
         let file = (!self.state.moving_off && !self.state.moving_back_off)
             .then(|| self.current().and_then(|t| self.moving_of(t)))
             .flatten()
+            .filter(|m| !m.is_recipe())
             .map(|m| engine::folder(&self.data_dir).join(&m.file));
         let key = file.map(|file| (file, [blur.to_bits(), saturation.to_bits()]));
         let seen = std::mem::take(&mut self.moving.back.seen);
@@ -901,19 +965,41 @@ impl Skratch {
         let cover = &self.moving.play;
         // in step with the moving cover, when that is on screen
         let clock = cover.texture.is_some().then_some(cover.clock);
+        let hidden = self.mini.on || self.video.full || self.viz.full;
         let back = &mut self.moving.back;
         if let Some(Ok(frames)) = back.rx.as_ref().map(|rx| rx.try_recv()) {
             back.rx = None;
-            back.texture = frames.as_ref().map(|frames| {
-                let first = frames.at(0.0, 0.0);
-                ctx.load_texture("moving-back", first, egui::TextureOptions::LINEAR)
-            });
+            back.texture = None;
+            back.dirty = true;
             (back.since, back.at, back.clock) = (now, now, 0.0);
             back.frames = frames;
         }
-        let (Some(frames), Some(texture)) = (&back.frames, &mut back.texture) else {
+        let Some(frames) = &back.frames else {
             return;
         };
+        if hidden {
+            back.hidden = true;
+            return;
+        }
+        if back.hidden {
+            back.mix = (back.mix - ((now - back.at).max(0.0) / 0.6) as f32).max(0.0);
+            back.at = now;
+            back.hidden = false;
+            back.dirty = true;
+        }
+        if back.texture.is_none() {
+            back.texture = Some(ctx.load_texture(
+                "moving-back",
+                frames.at(back.clock, back.mix),
+                egui::TextureOptions::LINEAR,
+            ));
+            back.dirty = false;
+        }
+        let texture = back.texture.as_mut().unwrap();
+        if back.dirty {
+            super::video::update_texture(texture, frames.at(back.clock, back.mix));
+            back.dirty = false;
+        }
         let by = (now - back.at).min(0.2);
         let to = if seen { 1.0 } else { 0.0 };
         let runs = seen && self.playing && frames.frames.len() > 1;
@@ -927,10 +1013,7 @@ impl Skratch {
                 let step = (by / 0.6) as f32;
                 back.mix += (to - back.mix).clamp(-step, step);
                 back.at = now;
-                texture.set(
-                    frames.at(back.clock, back.mix),
-                    egui::TextureOptions::LINEAR,
-                );
+                super::video::update_texture(texture, frames.at(back.clock, back.mix));
             }
             ctx.request_repaint_after(Duration::from_secs_f64(BACK_EVERY));
         }
@@ -954,15 +1037,23 @@ impl Skratch {
             return None;
         }
         let entry = self.moving_of(track)?;
+        if entry.is_recipe() {
+            let file = entry.file.clone();
+            return self.animated_cover(ctx, track, file, points);
+        }
         let (square, file) = (
             entry.square,
             engine::folder(&self.data_dir).join(&entry.file),
         );
         self.moving.play.seen = true;
         // `None` while the file is being looked at, and for one that can't be played
-        let Some(Some(info)) = self.videos.info(&file) else {
-            ctx.request_repaint_after(Duration::from_millis(200));
-            return None;
+        let info = match self.videos.info(&file) {
+            Some(Some(info)) => info,
+            Some(None) => return None,
+            None => {
+                ctx.request_repaint_after(Duration::from_millis(200));
+                return None;
+            }
         };
         let play = &mut self.moving.play;
         if play.track != Some(track.id) {
@@ -996,7 +1087,7 @@ impl Skratch {
             if let Some(frame) = stream.frame_at(play.clock) {
                 let image = egui::ColorImage::from_rgba_unmultiplied(frame.size, &frame.rgba);
                 match &mut play.texture {
-                    Some(texture) => texture.set(image, egui::TextureOptions::LINEAR),
+                    Some(texture) => super::video::update_texture(texture, image),
                     none => {
                         *none = Some(ctx.load_texture(
                             "moving-cover",
@@ -1046,8 +1137,12 @@ impl Skratch {
             rx: None,
             reuse: None,
             pick: None,
+            first_frame: false,
+            asking: false,
+            replace: false,
         };
-        if let Some(saved) = self.track(first).and_then(|t| self.moving_of(t)).cloned() {
+        let saved = self.track(first).and_then(|t| self.moving_of(t));
+        if let Some(saved) = saved.filter(|m| !m.is_recipe()).cloned() {
             // the album's cover is changed for the album, unless some songs were picked out
             if ids.len() == 1 && !self.state.moving.contains_key(&first) {
                 win.chosen = win.choices.len() - 1;
@@ -1060,6 +1155,7 @@ impl Skratch {
                 let _ = tx.send(Msg::Opened(opened));
                 wake();
             });
+            win.first_frame = saved.first_frame;
             win.reuse = Some(saved);
         }
         self.moving.window = Some(win);
@@ -1067,49 +1163,109 @@ impl Skratch {
 
     /// Gives these songs or this album the cover (or takes theirs away), and deletes the pieces
     /// nobody uses.
-    fn set_moving(&mut self, choice: &Choice, cover: Option<Moving>) {
-        if let Some(cover) = &cover {
+    pub(super) fn set_moving(&mut self, choice: &Choice, cover: Option<Moving>) {
+        if let Some(cover) = cover.as_ref().filter(|c| !c.is_recipe()) {
             self.state.moving_last = Some(cover.square);
         }
         let albums = self.state.moving_albums.get_or_insert_default();
-        if let Some(key) = &choice.album {
-            self.state.moving.retain(|id, _| !choice.ids.contains(id));
-            albums.retain(|a| a.key != *key);
-            if let Some(cover) = cover {
-                albums.push(AlbumMoving {
-                    key: key.clone(),
-                    cover,
-                    ids: choice.ids.clone(),
-                });
-            }
-        } else {
-            for id in &choice.ids {
-                self.state.moving.remove(id);
-                let own = cover.clone().or_else(|| {
-                    // still on an album that has one, so it has to be left out of it
-                    let track = self.by_id.get(id).map(|i| &self.tracks[*i])?;
-                    self.moving_of(track).map(|album| Moving {
-                        file: String::new(),
-                        ..album.clone()
-                    })
-                });
-                if let Some(own) = own {
-                    self.state.moving.insert(*id, own);
-                }
-            }
-        }
+        assign(&mut self.state.moving, albums, choice, cover, |id| {
+            self.by_id.get(&id).map(|i| &self.tracks[*i])
+        });
         self.tidy_moving();
+        self.apply_frames();
         self.save();
     }
 
     fn tidy_moving(&self) {
         let albums = self.state.moving_albums.iter().flatten();
-        let used: HashSet<&str> = albums
-            .map(|a| &a.cover)
-            .chain(self.state.moving.values())
+        let covers = albums.map(|a| &a.cover).chain(self.state.moving.values());
+        let frames: Vec<String> = covers.clone().filter_map(Moving::frame).collect();
+        let used: HashSet<&str> = covers
             .map(|m| m.file.as_str())
+            .chain(frames.iter().map(String::as_str))
             .collect();
         engine::tidy(&self.data_dir, &used);
+    }
+
+    /// Points every song whose moving cover keeps its first frame at that picture, and every
+    /// other song back at its own cover. A frame that isn't there yet is made on a thread; the
+    /// song shows what it did until then. This works with moving covers switched off too.
+    fn apply_frames(&mut self) {
+        let dir = engine::folder(&self.data_dir);
+        let albums = self.state.moving_albums.iter().flatten();
+        let any = albums
+            .map(|a| &a.cover)
+            .chain(self.state.moving.values())
+            .any(|m| m.first_frame);
+        let mut there: HashMap<String, bool> = HashMap::new();
+        let mut make = Vec::new();
+        let frames: Vec<Option<PathBuf>> = self
+            .tracks
+            .iter()
+            .map(|track| {
+                let cover = any.then(|| self.moving_of(track)).flatten()?;
+                let name = cover.frame()?;
+                let path = dir.join(&name);
+                let made = *there.entry(name.clone()).or_insert_with(|| {
+                    let made = path.is_file();
+                    if !made {
+                        make.push((name.clone(), cover.clone()));
+                    }
+                    made
+                });
+                if made {
+                    Some(path)
+                } else if self.moving.frames.failed.contains(&name) {
+                    None
+                } else {
+                    track.frame.clone()
+                }
+            })
+            .collect();
+        for (track, frame) in self.tracks.iter_mut().zip(frames) {
+            track.frame = frame;
+        }
+        make.retain(|(name, _)| !self.moving.frames.failed.contains(name));
+        make.retain(|(name, _)| self.moving.frames.asked.insert(name.clone()));
+        if !make.is_empty() {
+            let (tx, _) = self.moving.frames.channel.get_or_insert_with(mpsc::channel);
+            let (tx, data_dir, wake) = (tx.clone(), self.data_dir.clone(), self.wake.clone());
+            std::thread::spawn(move || {
+                for (name, cover) in make {
+                    let made = engine::save_frame(&cover, &data_dir).is_ok();
+                    let _ = tx.send((name, made));
+                    wake();
+                }
+            });
+        }
+        // the desktop's media controls show the cover too
+        self.last_desktop = Instant::now() - Duration::from_secs(2);
+    }
+
+    /// Takes in the frames the threads have finished.
+    fn poll_frames(&mut self) {
+        let mut done = false;
+        while let Some((name, made)) = self
+            .moving
+            .frames
+            .channel
+            .as_ref()
+            .and_then(|(_, rx)| rx.try_recv().ok())
+        {
+            self.moving.frames.asked.remove(&name);
+            if !made {
+                self.moving.frames.failed.insert(name);
+                self.message("Could not take the first frame of a moving cover".to_owned());
+            }
+            done = true;
+        }
+        if done {
+            // one that was replaced while it was being made is left over
+            if !self.moving.window.as_ref().is_some_and(|w| w.working) {
+                self.tidy_moving();
+            }
+            self.apply_frames();
+        }
     }
 
     fn moving_count(&self) -> usize {
@@ -1140,6 +1296,7 @@ impl Skratch {
         if self.moving_count() != before && !cutting {
             self.tidy_moving();
         }
+        self.apply_frames();
     }
 
     /// Every frame: stops the loop when Now Playing did not draw it, and runs the window.
@@ -1147,6 +1304,7 @@ impl Skratch {
         if !std::mem::take(&mut self.moving.play.seen) {
             self.moving.play.stop();
         }
+        self.poll_frames();
         let Some(mut win) = self.moving.window.take() else {
             return;
         };
@@ -1185,7 +1343,12 @@ impl Skratch {
                 Msg::Saved(Ok(file)) => {
                     let square = win.pick.as_ref().map(|p| p.square);
                     if let Some(square) = square {
-                        self.set_moving(&win.choices[win.chosen], Some(Moving { file, square }));
+                        let cover = Moving {
+                            file,
+                            square,
+                            first_frame: win.first_frame,
+                        };
+                        self.set_moving(&win.choices[win.chosen], Some(cover));
                     }
                     return;
                 }
@@ -1200,23 +1363,40 @@ impl Skratch {
             yt_dlp: self.tools.yt_dlp.is_some(),
             last: self.state.moving_last,
             wake: self.wake.clone(),
-            width: ctx.content_rect().width(),
-            height: (ctx.content_rect().height() - 250.0).clamp(160.0, 760.0),
         };
-        let mut open = true;
         let mut act = Act::None;
-        egui::Window::new("Moving Cover")
-            .open(&mut open)
-            .collapsible(false)
-            .resizable(false)
-            .default_pos(ctx.content_rect().center() - vec2(300.0, 260.0))
-            .show(ctx, |ui| {
-                act = if win.pick.is_some() {
-                    win.pick_ui(ui, &env)
-                } else {
-                    win.link_ui(ui, &env)
-                };
-            });
+        // the window grows when there is a video to show
+        let (size, min) = if win.pick.is_some() {
+            (vec2(860.0, 760.0), vec2(520.0, 480.0))
+        } else {
+            (vec2(520.0, 240.0), vec2(460.0, 220.0))
+        };
+        let right = self.state.look.buttons_right;
+        let open = popout::show(ctx, "Moving Cover", size, min, right, |ui| {
+            act = if win.pick.is_some() {
+                win.pick_ui(ui, &env)
+            } else {
+                win.link_ui(ui, &env)
+            };
+            if win.asking {
+                let text = "These songs have an animated cover. Saving this video replaces it.";
+                if let Some(yes) = super::animate::ask(ui.ctx(), text, "Replace It", "Cancel") {
+                    win.asking = false;
+                    win.replace = yes;
+                    if yes {
+                        act = Act::Save;
+                    }
+                }
+            }
+        });
+        if matches!(act, Act::Save)
+            && !win.replace
+            && self.has_moving(&win.choices[win.chosen].ids, true)
+        {
+            win.asking = true;
+            act = Act::None;
+            ctx.request_repaint();
+        }
         let wake = self.wake.clone();
         match act {
             Act::None => {}
@@ -1271,8 +1451,12 @@ impl Skratch {
                 match win.reuse.clone().filter(|_| pick.reused) {
                     // already cut: only the square and the songs change
                     Some(saved) => {
-                        let square = pick.square;
-                        self.set_moving(&win.choices[win.chosen], Some(Moving { square, ..saved }));
+                        let cover = Moving {
+                            square: pick.square,
+                            first_frame: win.first_frame,
+                            ..saved
+                        };
+                        self.set_moving(&win.choices[win.chosen], Some(cover));
                         return;
                     }
                     None => {
@@ -1346,6 +1530,49 @@ mod tests {
     }
 
     #[test]
+    fn a_recipe_is_assigned_like_a_video() {
+        let tracks = [
+            song(1, "Dawn", "Ana", ""),
+            song(2, "Dawn", "Ana", ""),
+            song(3, "Dusk", "Ana", ""),
+        ];
+        let find = |id: i64| tracks.iter().find(|t: &&Track| t.id == id);
+        let cover = Moving {
+            file: "1.motion".into(),
+            square: Square {
+                x: 0.0,
+                y: 0.0,
+                side: 1.0,
+            },
+            first_frame: true,
+        };
+        assert!(cover.is_recipe() && cover.frame().is_none());
+        let (mut songs, mut albums) = (BTreeMap::new(), Vec::new());
+        let lists = choices(&[1], &tracks);
+        assign(
+            &mut songs,
+            &mut albums,
+            &lists[1],
+            Some(cover.clone()),
+            find,
+        );
+        assert_eq!((albums.len(), &albums[0].ids), (1, &vec![1, 2]));
+        // one song taken off the album's is left out of it
+        assign(&mut songs, &mut albums, &lists[0], None, find);
+        assert_eq!(songs[&1].file, "");
+        assign(
+            &mut songs,
+            &mut albums,
+            &lists[0],
+            Some(cover.clone()),
+            find,
+        );
+        assert_eq!(songs[&1], cover);
+        assign(&mut songs, &mut albums, &lists[1], None, find);
+        assert!(songs.is_empty() && albums.is_empty());
+    }
+
+    #[test]
     fn the_background_blends_its_pictures_and_joins_its_end_to_its_start() {
         let grey = |v: u8| vec![egui::Color32::from_gray(v)];
         let back = Loop {
@@ -1372,6 +1599,7 @@ mod tests {
                 y: 0.0,
                 side: 1.0,
             },
+            first_frame: false,
         };
         let mut tracks = vec![
             song(1, "Dawn", "Ana", ""),

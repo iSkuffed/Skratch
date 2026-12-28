@@ -10,6 +10,15 @@ use skratch::{
 };
 use std::{path::PathBuf, time::Duration};
 
+/// Puts `image` in the place of the texture's picture, without new storage when the size is the same.
+pub(super) fn update_texture(texture: &mut egui::TextureHandle, image: egui::ColorImage) {
+    if texture.size() == image.size {
+        texture.set_partial([0, 0], image, egui::TextureOptions::LINEAR);
+    } else {
+        texture.set(image, egui::TextureOptions::LINEAR);
+    }
+}
+
 /// What the ambient light switch does, wherever it is.
 pub(super) const AMBIENT_HINT: &str =
     "A soft glow in the video's colours fills the bars beside the picture and spills round it.";
@@ -35,12 +44,13 @@ struct Ambient {
     cells: Vec<[f32; 3]>,
     at: f64,
     texture: Option<egui::TextureHandle>,
+    dirty: bool,
 }
 
 impl Ambient {
     /// Moves the colours on towards the target by the time since the last step, and uploads
     /// them while they still change.
-    fn step(&mut self, ctx: &egui::Context, now: f64) {
+    fn step(&mut self, ctx: &egui::Context, now: f64, visible: bool) {
         if self.target.is_empty() {
             return;
         }
@@ -62,12 +72,14 @@ impl Ambient {
                 *c = next;
             }
         }
-        if !moved && self.texture.is_some() {
+        self.dirty |= moved;
+        if !visible || (!self.dirty && self.texture.is_some()) {
             return;
         }
+        self.dirty = false;
         let image = ambient_image(&self.cells);
         match &mut self.texture {
-            Some(texture) => texture.set(image, egui::TextureOptions::LINEAR),
+            Some(texture) => update_texture(texture, image),
             none => *none = Some(ctx.load_texture("ambient", image, egui::TextureOptions::LINEAR)),
         }
     }
@@ -110,11 +122,13 @@ fn ambient_image(cells: &[[f32; 3]]) -> egui::ColorImage {
         })
         .collect();
     // two passes of a five-wide box blur each way
+    let mut row = Vec::with_capacity(w.max(h));
     for _ in 0..2 {
         for (step, len, lines, along) in [(1, w, h, w), (w, h, w, 1)] {
             for line in 0..lines {
                 let start = line * along;
-                let row: Vec<[f32; 4]> = (0..len).map(|k| px[start + k * step]).collect();
+                row.clear();
+                row.extend((0..len).map(|k| px[start + k * step]));
                 for k in 0..len {
                     let (lo, hi) = (k.saturating_sub(2), (k + 2).min(len - 1));
                     let mut sum = [0.0; 4];
@@ -276,22 +290,22 @@ impl Skratch {
             }
             let image = egui::ColorImage::from_rgba_unmultiplied(frame.size, &frame.rgba);
             match &mut view.texture {
-                Some(texture) => texture.set(image, egui::TextureOptions::LINEAR),
+                Some(texture) => update_texture(texture, image),
                 none => {
                     *none = Some(ctx.load_texture("video", image, egui::TextureOptions::LINEAR))
                 }
             }
         }
         if self.state.video.ambient {
-            view.ambient.step(ctx, wall);
+            view.ambient.step(ctx, wall, !view.full);
         }
         if let Some(stream) = &view.stream {
-            let wait = if self.playing || view.texture.is_none() {
-                1.0 / stream.fps.max(1.0)
-            } else {
-                0.25
-            };
-            ctx.request_repaint_after(Duration::from_secs_f32(wait));
+            if self.playing || view.texture.is_none() {
+                ctx.request_repaint_after(Duration::from_secs_f32(1.0 / stream.fps.max(1.0)));
+            } else if stream.is_new() {
+                // paused: a seek so soon after another is only noticed a little later
+                ctx.request_repaint_after(Duration::from_millis(250));
+            }
         }
     }
 
@@ -563,5 +577,55 @@ impl Skratch {
                 self.perform(Action::Seek(f64::from(target) * self.duration));
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hidden_ambient_catches_up_without_uploading() {
+        let ctx = egui::Context::default();
+        let mut shown = Ambient::default();
+        let mut hidden = Ambient::default();
+        shown.target = vec![[120.0, 80.0, 40.0]; AMBIENT.0 * AMBIENT.1];
+        hidden.target = shown.target.clone();
+        shown.step(&ctx, 0.0, true);
+        hidden.step(&ctx, 0.0, false);
+        assert!(hidden.texture.is_none());
+        shown.target.fill([10.0, 60.0, 200.0]);
+        hidden.target = shown.target.clone();
+        shown.step(&ctx, 0.5, true);
+        hidden.step(&ctx, 0.5, false);
+        hidden.step(&ctx, 0.5, true);
+        assert_eq!(hidden.cells, shown.cells);
+        assert!(hidden.texture.is_some());
+    }
+
+    #[test]
+    fn texture_updates_are_partial_only_for_equal_sizes() {
+        let ctx = egui::Context::default();
+        ctx.begin_pass(egui::RawInput::default());
+        let mut texture = ctx.load_texture(
+            "test",
+            egui::ColorImage::filled([2, 2], Color32::RED),
+            egui::TextureOptions::LINEAR,
+        );
+        let _ = ctx.end_pass();
+        ctx.begin_pass(egui::RawInput::default());
+        update_texture(
+            &mut texture,
+            egui::ColorImage::filled([2, 2], Color32::BLUE),
+        );
+        let out = ctx.end_pass();
+        assert_eq!(out.textures_delta.set[0].1.pos, Some([0, 0]));
+        ctx.begin_pass(egui::RawInput::default());
+        update_texture(
+            &mut texture,
+            egui::ColorImage::filled([3, 2], Color32::BLUE),
+        );
+        let out = ctx.end_pass();
+        assert_eq!(out.textures_delta.set[0].1.pos, None);
     }
 }

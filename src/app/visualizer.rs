@@ -2,7 +2,7 @@
 //! without the record. The spectrum is analysed ahead of playback (see `analysis`), so drawing
 //! only reads numbers and smooths them into bars that jump up and fall back.
 use super::{
-    Skratch,
+    Skratch, lyricview,
     settings::{self, Group, Place},
     style,
 };
@@ -12,6 +12,16 @@ use skratch::{
     analysis::BANDS,
     lyrics::{Lyrics, Status},
 };
+
+const RING_STEPS: usize = BANDS * 2;
+static RING_DIRECTIONS: std::sync::LazyLock<[egui::Vec2; RING_STEPS]> =
+    std::sync::LazyLock::new(|| {
+        std::array::from_fn(|k| {
+            let angle =
+                -std::f32::consts::FRAC_PI_2 + k as f32 / RING_STEPS as f32 * std::f32::consts::TAU;
+            vec2(angle.cos(), angle.sin())
+        })
+    });
 
 /// Smoothed bars and falling caps, kept between frames.
 pub struct Viz {
@@ -91,12 +101,13 @@ impl Viz {
         let size = rect.width().min(rect.height());
         // soft-edged and no wider than the panel, so its edge never shows as a cut
         for (grow, alpha) in [(0.34, 0.03), (0.25, 0.04), (0.16, 0.05)] {
-            painter.add(style::soft_disc(
+            style::soft_disc(
+                painter,
                 centre,
                 size * (grow + 0.04 * beat),
                 size * 0.1,
                 tint(accent, alpha),
-            ));
+            );
         }
         let gradient = |mesh: &mut Mesh, quad: [Pos2; 4], colours: [Color32; 4]| {
             let at = mesh.vertices.len() as u32;
@@ -221,15 +232,16 @@ impl Viz {
                 // the spectrum runs down both sides, so the ring is symmetric: bass at the top
                 let inner = hole.unwrap_or(size * 0.2 * (1.0 + 0.04 * beat));
                 let reach = (size * 0.5 - inner - 8.0).max(10.0);
+                let stroke = (std::f32::consts::TAU * inner / RING_STEPS as f32 * 0.62).max(1.5);
+                // allow for the bars, caps and the feather of their strokes
+                let outer = inner + 9.0 + reach + stroke * 0.55 + 2.0 / painter.pixels_per_point();
+                if !style::disc_visible(painter, centre, outer) {
+                    return mesh;
+                }
                 // a thin rim where the bars start, so they sit on the record's edge
                 painter.circle_stroke(centre, inner + 1.0, Stroke::new(1.5_f32, tint(base, 0.7)));
-                let count = BANDS * 2;
-                let stroke = (std::f32::consts::TAU * inner / count as f32 * 0.62).max(1.5);
-                for k in 0..count {
-                    let i = if k < BANDS { k } else { count - 1 - k };
-                    let angle = -std::f32::consts::FRAC_PI_2
-                        + k as f32 / count as f32 * std::f32::consts::TAU;
-                    let dir = vec2(angle.cos(), angle.sin());
+                for (k, &dir) in RING_DIRECTIONS.iter().enumerate() {
+                    let i = if k < BANDS { k } else { RING_STEPS - 1 - k };
                     let level = self.levels[i];
                     let colour = base.lerp_to_gamma(hot, level);
                     painter.line_segment(
@@ -378,10 +390,7 @@ impl Skratch {
         self.viz
             .paint(&painter, scene, &cfg, self.accent, self.beat, 1.0, hole);
         if with_record && let Some(track) = self.current().cloned() {
-            let art = track
-                .artwork
-                .as_deref()
-                .and_then(|path| self.art.texture(path));
+            let art = track.cover().and_then(|path| self.art.texture(path));
             let label = style::seed_color(&format!("{}{}", track.artist, track.album));
             style::record(&painter, centre, pulse, art, label, self.spin);
         }
@@ -481,6 +490,7 @@ impl Skratch {
         let reach: isize = if sideways { 2 } else { 1 };
         let margin = 36.0;
         let wrap = zone.width() - 2.0 * margin;
+        let fonts = lyricview::FontEpoch::new(painter.ctx());
         let mut rows = Vec::new();
         for offset in -reach..=reach {
             let Some((_, text)) = current
@@ -502,15 +512,24 @@ impl Skratch {
             };
             let font = FontId::proportional(big * scale);
             let colour = colour.gamma_multiply(alpha);
-            let right = skratch::rtl::has_rtl(text)
-                && (self.lyrics.rtl == Some(true) || skratch::rtl::starts_rtl(text));
-            let galley = if skratch::rtl::has_rtl(text) {
+            let rtl = skratch::rtl::has_rtl(text);
+            let right = rtl && (self.lyrics.rtl == Some(true) || skratch::rtl::starts_rtl(text));
+            let galley = if rtl {
                 // wrapped before reordering, so the rows read from the top
                 let measure = |s: &str| {
                     let g = painter.layout_no_wrap(s.to_owned(), font.clone(), colour);
                     g.size().x
                 };
-                let rows = skratch::rtl::rows(text, wrap, measure).join("\n");
+                let rows = lyricview::rtl_rows(
+                    painter.ctx(),
+                    egui::Id::new(("viz-rtl", painter.layer_id(), offset)),
+                    &fonts,
+                    font.clone(),
+                    text,
+                    wrap,
+                    measure,
+                )
+                .join("\n");
                 let mut job = egui::text::LayoutJob::simple(rows, font, colour, f32::INFINITY);
                 if right {
                     job.halign = egui::Align::RIGHT;
@@ -555,5 +574,20 @@ impl Skratch {
     pub(super) fn viz_enter_full(&mut self, now: f64) {
         self.viz.full = true;
         self.viz.moved_at = now;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ring_directions_match_the_original_trigonometry() {
+        for (k, saved) in RING_DIRECTIONS.iter().enumerate() {
+            let angle = -std::f32::consts::FRAC_PI_2
+                + k as f32 / (BANDS * 2) as f32 * std::f32::consts::TAU;
+            assert_eq!(saved.x.to_bits(), angle.cos().to_bits());
+            assert_eq!(saved.y.to_bits(), angle.sin().to_bits());
+        }
     }
 }

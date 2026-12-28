@@ -17,7 +17,8 @@ Smoother videos of both themes, and of a moving cover, are on the [website](http
 - **Lyrics:** synced or plain, from a `.lrc` file, the file's tags, or (if you switch it on) LRCLIB, NetEase and Genius. Synced lines follow the song word by word.
 - **Now playing:** a spinning record that pulses with the bass, the visualizer, lyrics, queue and library in one page, and a full-screen visualizer.
 - **Themes:** Classic and Liquid Glass (frosted panels with the cover's colours glowing through) built in, and your own as TOML files. Window buttons go left or right as you like.
-- **Moving covers:** give a song, some songs or a whole album (songs added later too) a short looping video as its cover. Paste a link or choose a video, drag a square over the part you want, and Skratch finds where the video repeats so the loop joins cleanly. Right-click the big cover on Now Playing, or use Edit > Moving Cover... on a song. Links need `yt-dlp`; there is a switch in Settings > Appearance.
+- **Moving covers:** give a song, some songs or a whole album (songs added later too) a short looping video as its cover. Paste a link or choose a video, drag a square over the part you want, and Skratch finds where the video repeats so the loop joins cleanly. Right-click the big cover on Now Playing, or use Edit > Moving Cover... on a song. Links need `yt-dlp`; there is a switch in Settings > Appearance. The cover can also play blurred behind Now Playing and the lyrics.
+- **Animated covers:** add snow, rain, embers, fog, glow, bloom or a slow sway to a still cover, over all of it, inside a part you select, or on one color. Effects can move with the bass. Right-click the big cover, or use Edit > Animate Cover... on a song. Export Video in the same window saves it with the song as an MP4: square, wide or tall.
 - **Videos:** music videos play their picture, with an ambient glow in the video's colours around it.
 - **Downloads:** paste a link and `yt-dlp` + `ffmpeg` save the audio. Any site yt-dlp supports, no DRM services. A YouTube playlist link saves the whole playlist, skips songs you already have, and can make a Skratch playlist from it. Spotify song, album and playlist links work through [spotDL](https://github.com/spotDL/spotify-downloader) (Skratch fetches it on request): Spotify's own audio is DRM-protected, so each song is found on YouTube and saved with Spotify's tags and cover.
 - **Tidy up:** finds duplicates and unfinished tags, suggests fixes from MusicBrainz that you apply or skip, and marks loose songs as "Singles".
@@ -25,7 +26,7 @@ Smoother videos of both themes, and of a moving cover, are on the [website](http
 - **Song lists:** one list everywhere, with the same search, sort, filter and select. Drag to reorder the queue and playlists, or use Play Next.
 - **Playlists:** smart ones (Recently Added, Most Played, Top Rated, Never Played), and M3U import and export.
 - **Open files:** drag songs or folders onto the window (Wayland too) or use Open With, then play them now or add them to the queue.
-- **Keys and windows:** keyboard shortcuts (Settings > Shortcuts lists them) and a mini player.
+- **Keys and windows:** keyboard shortcuts (Settings > Shortcuts lists them) and a mini player that plays moving and animated covers too. The editing windows are windows of their own.
 - **ListenBrainz:** optional, off until you switch it on and give it a token.
 - **Updates:** Skratch checks GitHub for a new version on start (you can turn this off), checks its signature and swaps itself in place.
 

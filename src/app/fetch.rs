@@ -1,6 +1,6 @@
 //! "Fetch metadata": looks the selected tracks up on MusicBrainz in the background, then shows
 //! every proposed change in one list to tick and apply.
-use super::{Skratch, display};
+use super::{Skratch, display, popout};
 use crate::service::Command;
 use eframe::egui::{self, RichText};
 use skratch::{
@@ -159,72 +159,143 @@ impl Skratch {
             .count();
         let (replace, accent) = (fetch.replace, self.accent);
         let (tracks, by_id) = (&self.tracks, &self.by_id);
-        let (mut open, mut apply, mut close, mut stop) = (true, false, false, false);
-        egui::Window::new("Fetch metadata")
-            .open(&mut open)
-            .default_pos(ctx.content_rect().center() - egui::vec2(380.0, 250.0))
-            .collapsible(false)
-            .default_width(760.0)
-            .show(ctx, |ui| {
-                let total = fetch.rows.len();
-                if fetch.running {
-                    ui.add(egui::ProgressBar::new(done as f32 / total.max(1) as f32).text(format!("Looked up {done} of {total}")));
-                } else if done < total {
-                    let why = if fetch.stopped { "stopped" } else { "MusicBrainz did not respond (try again later)" };
-                    ui.label(RichText::new(format!("Looked up {done} of {total}: {why}.")).color(accent));
-                }
-                crate::style::checkbox(ui, &mut fetch.replace, "Replace existing values too (otherwise only empty fields are filled)");
-                ui.separator();
-                crate::style::scroll().max_height(380.0).show_rows(ui, 22.0, fetch.rows.len(), |ui, range| {
-                    for row in &mut fetch.rows[range] {
-                        let Some(track) = by_id.get(&row.id).map(|i| &tracks[*i]) else {
-                            continue;
-                        };
-                        let edit = match &row.found {
-                            Some(Ok(Some(m))) => Some(proposed(track, m, replace)),
-                            _ => None,
-                        };
-                        let changes = edit.as_ref().is_some_and(|e| *e != MetadataEdit::from(track));
-                        ui.horizontal(|ui| {
-                            ui.add_enabled(changes, egui::Checkbox::without_text(&mut row.checked));
-                            let now = format!("{} - {}", display(&track.artist, "Unknown artist"), track.title);
-                            ui.allocate_ui_with_layout(egui::vec2(300.0, 18.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                                ui.set_min_size(egui::vec2(300.0, 18.0));
-                                ui.add(egui::Label::new(RichText::new(now).weak()).truncate());
-                            });
-                            match (&row.found, &edit) {
-                                (None, _) => { ui.label(RichText::new("waiting...").weak()); }
-                                (Some(Err(e)), _) => { ui.label(RichText::new(format!("failed: {e}")).weak()); }
-                                (Some(Ok(None)), _) => { ui.label(RichText::new("no match").weak()); }
-                                (_, Some(e)) if !changes => { let _ = e; ui.label(RichText::new("nothing to add").weak()); }
-                                (_, Some(e)) => {
-                                    let mut text = format!("{} - {}", display(&e.artist, "Unknown artist"), e.title);
-                                    if !e.album.is_empty() { text.push_str(&format!("   [{}", e.album)); if let Some(y) = e.year { text.push_str(&format!(", {y}")); } text.push(']'); }
-                                    if let Some(n) = e.track_number { text.push_str(&format!("   #{n}")); }
-                                    ui.add(egui::Label::new(RichText::new(text).color(accent)).truncate());
-                                }
-                                _ => {}
-                            }
-                        });
-                    }
-                });
-                ui.separator();
+        let (mut apply, mut close, mut stop) = (false, false, false);
+        let (size, min) = (egui::vec2(800.0, 580.0), egui::vec2(520.0, 320.0));
+        let right = self.state.look.buttons_right;
+        let open = popout::show(ctx, "Fetch metadata", size, min, right, |ui| {
+            popout::footer(ui, "fetch-footer", |ui| {
                 let ticked = fetch.rows.iter().filter(|r| r.checked).count();
-                let matched = fetch.rows.iter().filter(|r| matches!(r.found, Some(Ok(Some(_))))).count();
+                let matched = fetch
+                    .rows
+                    .iter()
+                    .filter(|r| matches!(r.found, Some(Ok(Some(_)))))
+                    .count();
                 ui.label(format!("{matched} matched, {ticked} ticked{}. Tags are written into the files themselves; filenames stay the same.", if errors > 0 { format!(", {errors} failed") } else { String::new() }));
                 ui.horizontal(|ui| {
-                    let verb = if fetch.running { "Stop and apply to" } else { "Apply to" };
-                    if ui.add_enabled(ticked > 0, egui::Button::new(format!("{verb} {ticked} tracks"))).clicked() {
+                    let verb = if fetch.running {
+                        "Stop and apply to"
+                    } else {
+                        "Apply to"
+                    };
+                    if ui
+                        .add_enabled(
+                            ticked > 0,
+                            egui::Button::new(format!("{verb} {ticked} tracks")),
+                        )
+                        .clicked()
+                    {
                         apply = true;
                     }
-                    if fetch.running && ui.button("Stop").on_hover_text("Stop looking up, keep the list to review").clicked() {
+                    if fetch.running
+                        && ui
+                            .button("Stop")
+                            .on_hover_text("Stop looking up, keep the list to review")
+                            .clicked()
+                    {
                         stop = true;
                     }
-                    if ui.button(if fetch.running { "Stop and cancel" } else { "Close" }).clicked() {
+                    if ui
+                        .button(if fetch.running {
+                            "Stop and cancel"
+                        } else {
+                            "Close"
+                        })
+                        .clicked()
+                    {
                         close = true;
                     }
                 });
             });
+            let total = fetch.rows.len();
+            if fetch.running {
+                ui.add(
+                    egui::ProgressBar::new(done as f32 / total.max(1) as f32)
+                        .text(format!("Looked up {done} of {total}")),
+                );
+            } else if done < total {
+                let why = if fetch.stopped {
+                    "stopped"
+                } else {
+                    "MusicBrainz did not respond (try again later)"
+                };
+                ui.label(
+                    RichText::new(format!("Looked up {done} of {total}: {why}.")).color(accent),
+                );
+            }
+            crate::style::checkbox(
+                ui,
+                &mut fetch.replace,
+                "Replace existing values too (otherwise only empty fields are filled)",
+            );
+            ui.separator();
+            crate::style::scroll().show_rows(ui, 22.0, fetch.rows.len(), |ui, range| {
+                for row in &mut fetch.rows[range] {
+                    let Some(track) = by_id.get(&row.id).map(|i| &tracks[*i]) else {
+                        continue;
+                    };
+                    let edit = match &row.found {
+                        Some(Ok(Some(m))) => Some(proposed(track, m, replace)),
+                        _ => None,
+                    };
+                    let changes = edit
+                        .as_ref()
+                        .is_some_and(|e| *e != MetadataEdit::from(track));
+                    ui.horizontal(|ui| {
+                        ui.add_enabled(changes, egui::Checkbox::without_text(&mut row.checked));
+                        let half = (ui.available_width() * 0.42).max(150.0);
+                        let now = format!(
+                            "{} - {}",
+                            display(&track.artist, "Unknown artist"),
+                            track.title
+                        );
+                        ui.allocate_ui_with_layout(
+                            egui::vec2(half, 18.0),
+                            egui::Layout::left_to_right(egui::Align::Center),
+                            |ui| {
+                                ui.set_min_size(egui::vec2(half, 18.0));
+                                ui.add(egui::Label::new(RichText::new(now).weak()).truncate());
+                            },
+                        );
+                        match (&row.found, &edit) {
+                            (None, _) => {
+                                ui.label(RichText::new("waiting...").weak());
+                            }
+                            (Some(Err(e)), _) => {
+                                ui.label(RichText::new(format!("failed: {e}")).weak());
+                            }
+                            (Some(Ok(None)), _) => {
+                                ui.label(RichText::new("no match").weak());
+                            }
+                            (_, Some(e)) if !changes => {
+                                let _ = e;
+                                ui.label(RichText::new("nothing to add").weak());
+                            }
+                            (_, Some(e)) => {
+                                let mut text = format!(
+                                    "{} - {}",
+                                    display(&e.artist, "Unknown artist"),
+                                    e.title
+                                );
+                                if !e.album.is_empty() {
+                                    text.push_str(&format!("   [{}", e.album));
+                                    if let Some(y) = e.year {
+                                        text.push_str(&format!(", {y}"));
+                                    }
+                                    text.push(']');
+                                }
+                                if let Some(n) = e.track_number {
+                                    text.push_str(&format!("   #{n}"));
+                                }
+                                ui.add(
+                                    egui::Label::new(RichText::new(text).color(accent)).truncate(),
+                                );
+                            }
+                            _ => {}
+                        }
+                    });
+                }
+            });
+        });
         if stop {
             fetch.cancel.store(true, Ordering::Relaxed);
             fetch.running = false;

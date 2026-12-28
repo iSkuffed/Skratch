@@ -3,11 +3,15 @@
 //! Decoding the whole file up front (a second or two) keeps this independent of mpv.
 use eframe::egui;
 use std::{
+    cell::RefCell,
     f32::consts::TAU,
+    io::Read,
     path::{Path, PathBuf},
+    process::{Command, Stdio},
     sync::{
-        OnceLock,
-        mpsc::{self, Receiver, Sender},
+        Arc, OnceLock,
+        atomic::{AtomicBool, Ordering},
+        mpsc::{self, Receiver},
     },
     time::Instant,
 };
@@ -180,9 +184,7 @@ impl Meter {
             return None;
         }
         // the loud parts reach the top of the bars; 38 dB below them is the floor
-        let mut sorted = self.decibels.clone();
-        let at = sorted.len() * 97 / 100;
-        let top = *sorted.select_nth_unstable_by(at, f32::total_cmp).1;
+        let top = percentile(&self.decibels, self.decibels.len() * 97 / 100);
         let bands = self
             .decibels
             .iter()
@@ -200,17 +202,104 @@ impl Meter {
     }
 }
 
-/// Decodes the whole file, or `None` if it can't be decoded. Files the built-in decoder does
-/// not know (Matroska, WebM) are decoded by ffmpeg instead.
-pub fn analyse(path: &Path) -> Option<Analysis> {
-    analyse_with_symphonia(path).or_else(|| {
-        let mut meter = Meter::new();
-        crate::container::decode(path, 44_100, |samples| meter.feed(44_100.0, 1, samples))?;
-        meter.finish()
+/// Selects by the same bit order as total_cmp, keeping the samples in time order.
+fn percentile(values: &[f32], mut at: usize) -> f32 {
+    const SIGN: u32 = 1 << 31;
+    let mut prefix = 0;
+    let mut mask = 0;
+    for shift in [24, 16, 8, 0] {
+        let mut counts = [0; 256];
+        for value in values {
+            let bits = value.to_bits();
+            let key = if bits & SIGN == 0 { bits ^ SIGN } else { !bits };
+            if key & mask == prefix {
+                counts[((key >> shift) & 255) as usize] += 1;
+            }
+        }
+        for (byte, count) in counts.into_iter().enumerate() {
+            if at < count {
+                prefix |= (byte as u32) << shift;
+                break;
+            }
+            at -= count;
+        }
+        mask |= 255 << shift;
+    }
+    f32::from_bits(if prefix & SIGN == 0 {
+        !prefix
+    } else {
+        prefix ^ SIGN
     })
 }
 
-fn analyse_with_symphonia(path: &Path) -> Option<Analysis> {
+/// Decodes the whole file, or `None` if it can't be decoded. Files the built-in decoder does
+/// not know (Matroska, WebM) are decoded by ffmpeg instead.
+pub fn analyse(path: &Path) -> Option<Analysis> {
+    analyse_until(path, &AtomicBool::new(false))
+}
+
+fn analyse_until(path: &Path, stopped: &AtomicBool) -> Option<Analysis> {
+    let analysis = analyse_with_symphonia(path, stopped).or_else(|| {
+        if stopped.load(Ordering::Relaxed) {
+            return None;
+        }
+        analyse_with_ffmpeg(path, stopped)
+    });
+    analysis.filter(|_| !stopped.load(Ordering::Relaxed))
+}
+
+// The streaming fallback checks between blocks and reaps ffmpeg when the track changes.
+fn analyse_with_ffmpeg(path: &Path, stopped: &AtomicBool) -> Option<Analysis> {
+    let mut command = Command::new(crate::tools::ffmpeg_tool("ffmpeg"));
+    command
+        .args(["-v", "quiet", "-nostdin", "-i"])
+        .arg(path.canonicalize().ok()?)
+        .args(["-vn", "-sn", "-ac", "1", "-ar", "44100", "-f", "f32le", "-"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    crate::tools::hide_window(&mut command);
+    let mut child = command.spawn().ok()?;
+    let mut pipe = child.stdout.take().expect("piped stdout");
+    let mut bytes = vec![0; 1 << 16];
+    let (mut held, mut samples) = (0, Vec::new());
+    let mut meter = Meter::new();
+    let complete = loop {
+        if stopped.load(Ordering::Relaxed) {
+            break false;
+        }
+        let read = match pipe.read(&mut bytes[held..]) {
+            Ok(0) => break true,
+            Ok(read) => read,
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(_) => break false,
+        };
+        let end = held + read;
+        let whole = end / 4 * 4;
+        samples.clear();
+        samples.extend(
+            bytes[..whole]
+                .chunks_exact(4)
+                .map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]])),
+        );
+        meter.feed(44_100.0, 1, &samples);
+        bytes.copy_within(whole..end, 0);
+        held = end - whole;
+    };
+    if !complete {
+        let _ = child.kill();
+    }
+    let status = child.wait().ok()?;
+    if !complete || !status.success() || stopped.load(Ordering::Relaxed) {
+        return None;
+    }
+    meter.finish()
+}
+
+fn analyse_with_symphonia(path: &Path, stopped: &AtomicBool) -> Option<Analysis> {
+    if stopped.load(Ordering::Relaxed) {
+        return None;
+    }
     let mut hint = Hint::new();
     if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
         hint.with_extension(ext);
@@ -236,7 +325,10 @@ fn analyse_with_symphonia(path: &Path) -> Option<Analysis> {
 
     let mut samples = Vec::new();
     let mut meter = Meter::new();
-    while let Ok(Some(packet)) = format.next_packet() {
+    while !stopped.load(Ordering::Relaxed) {
+        let Ok(Some(packet)) = format.next_packet() else {
+            break;
+        };
         if packet.track_id != track_id {
             continue;
         }
@@ -252,16 +344,79 @@ fn analyse_with_symphonia(path: &Path) -> Option<Analysis> {
             &samples,
         );
     }
+    if stopped.load(Ordering::Relaxed) {
+        return None;
+    }
     meter.finish()
+}
+
+/// The smoothed bass level `dt` seconds later, when the music is at `target`.
+fn follow(pulse: f32, target: f32, dt: f32) -> f32 {
+    let rate = if target > pulse { 40.0 } else { 5.0 };
+    pulse + (target - pulse) * (1.0 - (-rate * dt).exp())
+}
+
+/// What `Reactive::level` would give at each of `count` frames, `fps` a second, from `start`
+/// seconds on.
+pub fn beats(bass: &[f32], start: f64, fps: u32, count: u32) -> Vec<f32> {
+    let fps = f64::from(fps);
+    // from a second before, so it starts as if the song had been playing
+    let before = start.min(1.0) * fps;
+    let mut pulse = 0.0;
+    let mut all = (0..before as u32 + count).map(|i| {
+        let at = start + (f64::from(i) - before.floor()) / fps;
+        let target = bass.get((at.max(0.0) * f64::from(RATE)) as usize);
+        pulse = follow(pulse, target.copied().unwrap_or(0.0), 1.0 / fps as f32);
+        pulse
+    });
+    all.by_ref().take(before as usize).for_each(drop);
+    all.collect()
+}
+
+/// One revision of a track's waveform and the maxima for its recently used bar counts.
+#[derive(Default)]
+pub struct Waveform {
+    samples: Vec<f32>,
+    bars: RefCell<Vec<(usize, Arc<[f32]>)>>,
+}
+
+impl Waveform {
+    pub fn new(samples: Vec<f32>) -> Self {
+        Self {
+            samples,
+            ..Self::default()
+        }
+    }
+
+    pub fn bars(
+        &self,
+        count: usize,
+        compute: impl FnOnce(&[f32], usize) -> Arc<[f32]>,
+    ) -> Arc<[f32]> {
+        let mut bars = self.bars.borrow_mut();
+        if let Some(i) = bars.iter().position(|entry| entry.0 == count) {
+            let entry = bars.remove(i);
+            let maxima = Arc::clone(&entry.1);
+            bars.push(entry);
+            return maxima;
+        }
+        let maxima = compute(&self.samples, count);
+        // the regular and mini bars can both be alive, including while a window resizes
+        if bars.len() == 4 {
+            bars.remove(0);
+        }
+        bars.push((count, Arc::clone(&maxima)));
+        maxima
+    }
 }
 
 /// Follows the bass of whatever is playing, smoothed so a beat snaps up and then falls away.
 pub struct Reactive {
-    tx: Sender<(PathBuf, Analysis)>,
-    rx: Receiver<(PathBuf, Analysis)>,
+    rx: Receiver<Analysis>,
     track: Option<PathBuf>,
+    stopped: Arc<AtomicBool>,
     levels: Vec<f32>,
-    peaks: Vec<f32>,
+    peaks: Waveform,
     bands: Vec<u8>,
     /// The last position mpv reported and when it arrived, so time can run between reports.
     anchor: (f64, Instant),
@@ -270,17 +425,23 @@ pub struct Reactive {
 
 impl Default for Reactive {
     fn default() -> Self {
-        let (tx, rx) = mpsc::channel();
+        let (_, rx) = mpsc::channel();
         Self {
-            tx,
             rx,
             track: None,
+            stopped: Arc::default(),
             levels: Vec::new(),
-            peaks: Vec::new(),
+            peaks: Waveform::default(),
             bands: Vec::new(),
             anchor: (0.0, Instant::now()),
             pulse: 0.0,
         }
+    }
+}
+
+impl Drop for Reactive {
+    fn drop(&mut self) {
+        self.stopped.store(true, Ordering::Relaxed);
     }
 }
 
@@ -289,29 +450,34 @@ impl Reactive {
     pub fn track(&mut self, ctx: &egui::Context, path: &Path) {
         if self.track.as_deref() != Some(path) {
             self.track = Some(path.to_path_buf());
+            self.stopped.store(true, Ordering::Relaxed);
+            self.stopped = Arc::default();
+            // a separate channel for each job keeps even an old result for this path out
+            let (tx, rx) = mpsc::channel();
+            self.rx = rx;
             self.levels.clear();
-            self.peaks.clear();
+            self.peaks = Waveform::default();
             self.bands.clear();
-            let (path, tx, ctx) = (path.to_path_buf(), self.tx.clone(), ctx.clone());
+            let (path, ctx) = (path.to_path_buf(), ctx.clone());
+            let stopped = Arc::clone(&self.stopped);
             std::thread::spawn(move || {
-                if let Some(analysis) = analyse(&path) {
-                    let _ = tx.send((path, analysis));
+                if let Some(analysis) = analyse_until(&path, &stopped)
+                    && tx.send(analysis).is_ok()
+                {
                     ctx.request_repaint();
                 }
             });
         }
-        while let Ok((done, analysis)) = self.rx.try_recv() {
-            if self.track.as_deref() == Some(done.as_path()) {
-                self.levels = analysis.bass;
-                self.peaks = analysis.peaks;
-                self.bands = analysis.bands;
-            }
+        if let Ok(analysis) = self.rx.try_recv() {
+            self.levels = analysis.bass;
+            self.peaks = Waveform::new(analysis.peaks);
+            self.bands = analysis.bands;
         }
     }
 
     /// The whole track's loudness for the waveform; empty until the analysis finishes, or for
     /// formats the decoder lacks.
-    pub fn peaks(&self) -> &[f32] {
+    pub fn peaks(&self) -> &Waveform {
         &self.peaks
     }
 
@@ -334,9 +500,15 @@ impl Reactive {
         self.anchor.0 + self.anchor.1.elapsed().as_secs_f64().min(0.5)
     }
 
-    /// The smoothed bass level (0 to 1) for this frame. Until the analysis finishes, or for
-    /// formats the decoder lacks, the level stays at zero.
-    pub fn level(&mut self, ctx: &egui::Context, path: &Path, position: f64, playing: bool) -> f32 {
+    /// The smoothed bass level (0 to 1) for this frame, and whether the next one's will differ.
+    /// Until the analysis finishes, or for formats the decoder lacks, the level stays at zero.
+    pub fn level(
+        &mut self,
+        ctx: &egui::Context,
+        path: &Path,
+        position: f64,
+        playing: bool,
+    ) -> (f32, bool) {
         self.track(ctx, path);
         if position != self.anchor.0 {
             self.anchor = (position, Instant::now());
@@ -347,18 +519,27 @@ impl Reactive {
             _ => 0.0,
         };
         let dt = ctx.input(|i| i.stable_dt).min(0.1);
-        let rate = if target > self.pulse { 40.0 } else { 5.0 };
-        self.pulse += (target - self.pulse) * (1.0 - (-rate * dt).exp());
-        if self.pulse > 0.01 || target > 0.0 {
-            ctx.request_repaint();
-        }
-        self.pulse
+        self.pulse = follow(self.pulse, target, dt);
+        (self.pulse, self.pulse > 0.01 || target > 0.0)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn beats_start_as_if_the_song_was_playing() {
+        // half a second of bass in every second
+        let bass: Vec<f32> = (0..300).map(|i| (i % 30 < 15) as u8 as f32).collect();
+        let all = beats(&bass, 0.0, 30, 300);
+        let part = beats(&bass, 4.2, 30, 60);
+        assert_eq!((all.len(), part.len()), (300, 60));
+        assert!(all[14] > 0.95 && all[29] < 0.2);
+        for (a, b) in all[126..].iter().zip(&part) {
+            assert!((a - b).abs() < 0.02, "{a} against {b}");
+        }
+    }
 
     /// One second of a loud 60 Hz tone followed by one second of silence, as a 16-bit mono WAV.
     fn wav() -> Vec<u8> {
@@ -381,6 +562,24 @@ mod tests {
         out.extend((data.len() as u32).to_le_bytes());
         out.extend(data);
         out
+    }
+
+    #[test]
+    fn switching_back_starts_a_new_analysis_job() {
+        let ctx = egui::Context::default();
+        let dir = tempfile::tempdir().unwrap();
+        let a = dir.path().join("a.wav");
+        let b = dir.path().join("b.wav");
+        std::fs::write(&a, wav()).unwrap();
+        let mut reactive = Reactive::default();
+        reactive.track(&ctx, &a);
+        let old = Arc::clone(&reactive.stopped);
+        reactive.track(&ctx, &b);
+        assert!(old.load(Ordering::Relaxed));
+        assert!(analyse_until(&a, &old).is_none());
+        reactive.track(&ctx, &a);
+        assert!(!Arc::ptr_eq(&old, &reactive.stopped));
+        assert!(analyse_until(&a, &reactive.stopped).is_some());
     }
 
     #[test]
@@ -467,6 +666,31 @@ mod equivalence {
             for (a, b) in re.iter().chain(&im).zip(direct_re.iter().chain(&direct_im)) {
                 // a few units in the last place; the bars store whole steps of 1/255
                 assert!((a - b).abs() <= scale * 1e-5, "{a} against {b} at size {n}");
+            }
+        }
+    }
+
+    #[test]
+    fn spectrum_percentile_matches_sorting_bit_for_bit() {
+        for count in [1, 4, 48, 100, 16_003] {
+            let mut values = noise(count, 17);
+            values.extend([
+                f32::NEG_INFINITY,
+                -0.0,
+                0.0,
+                f32::INFINITY,
+                f32::NAN,
+                -f32::NAN,
+            ]);
+            let mut sorted = values.clone();
+            sorted.sort_by(f32::total_cmp);
+            for at in [
+                0,
+                values.len() / 2,
+                values.len() * 97 / 100,
+                values.len() - 1,
+            ] {
+                assert_eq!(percentile(&values, at).to_bits(), sorted[at].to_bits());
             }
         }
     }

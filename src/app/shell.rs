@@ -9,20 +9,35 @@ use super::Skratch;
 use eframe::egui;
 use std::{
     path::PathBuf,
-    sync::{Arc, Mutex, MutexGuard, PoisonError},
+    sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError},
+    thread::Thread,
     time::{Duration, Instant},
 };
 
-/// How often the watcher looks, and how long without a frame counts as frames having stopped.
-/// A window with nothing moving still draws once a second, so it is also the most the watcher
-/// ever does for one that is showing; it only handles what is already waiting.
+/// How often the watcher works once frames have stopped, and how long without one counts as
+/// that. A window with nothing moving hardly draws either; for one that is showing, the watcher
+/// only handles what is already waiting.
 const WATCH_EVERY: Duration = Duration::from_millis(200);
 const STALLED_AFTER: Duration = Duration::from_millis(600);
+/// How often it works while nothing plays: then only a `nudge` brings anything new.
+const IDLE_EVERY: Duration = Duration::from_secs(1);
+
+/// The watcher, for `nudge`.
+static WATCHER: OnceLock<Thread> = OnceLock::new();
+
+/// Something happened on another thread: has the watcher look at once, in case no frame will.
+pub(super) fn nudge() {
+    if let Some(watcher) = WATCHER.get() {
+        watcher.unpark();
+    }
+}
 
 /// What the watcher needs from the app it keeps going.
 trait Watched {
     /// When the last frame began.
     fn last_frame(&self) -> Instant;
+    /// Nothing is playing.
+    fn idle(&self) -> bool;
     /// Does the playback work a frame would have done. True when the window should redraw.
     fn step(&mut self, ctx: &egui::Context) -> bool;
 }
@@ -32,14 +47,18 @@ impl Watched for Skratch {
         self.frame_at
     }
 
+    fn idle(&self) -> bool {
+        !self.playing
+    }
+
     fn step(&mut self, ctx: &egui::Context) -> bool {
         self.drain_events();
         self.keep_playing(ctx)
     }
 }
 
-/// Starts the watcher thread: every `every`, if no frame has begun for `stalled`, it does the
-/// playback work itself. It ends once the app has been dropped.
+/// Starts the watcher thread: once no frame has begun for `stalled`, it does the playback work
+/// itself, every `every` (or when nudged). It ends once the app has been dropped.
 fn watch<T: Watched + Send + 'static>(
     app: &Arc<Mutex<T>>,
     ctx: egui::Context,
@@ -48,18 +67,33 @@ fn watch<T: Watched + Send + 'static>(
 ) {
     let app = Arc::downgrade(app);
     // without a watcher the app still works, it just stalls when minimised as it always did
-    let _ = std::thread::Builder::new()
+    let watcher = std::thread::Builder::new()
         .name("playback-watch".into())
         .spawn(move || {
             loop {
-                std::thread::sleep(every);
                 let Some(app) = app.upgrade() else { return };
-                let Ok(mut app) = app.lock() else { return };
-                if app.last_frame().elapsed() >= stalled && app.step(&ctx) {
-                    ctx.request_repaint();
+                let Ok(mut watched) = app.lock() else { return };
+                let since = watched.last_frame().elapsed();
+                let wait = if since < stalled {
+                    None
+                } else {
+                    if watched.step(&ctx) {
+                        ctx.request_repaint();
+                    }
+                    Some(if watched.idle() { IDLE_EVERY } else { every })
+                };
+                drop(watched);
+                drop(app);
+                match wait {
+                    Some(wait) => std::thread::park_timeout(wait),
+                    // not before frames can count as stopped
+                    None => std::thread::sleep((stalled - since).max(every)),
                 }
             }
         });
+    if let Ok(watcher) = watcher {
+        let _ = WATCHER.set(watcher.thread().clone());
+    }
 }
 
 /// What `eframe` runs: the interface, shared with the watcher.
@@ -113,6 +147,10 @@ mod tests {
     impl Watched for Fake {
         fn last_frame(&self) -> Instant {
             self.frame
+        }
+
+        fn idle(&self) -> bool {
+            false
         }
 
         fn step(&mut self, _: &egui::Context) -> bool {

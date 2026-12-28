@@ -26,6 +26,8 @@ use std::{
     time::{Duration, Instant},
 };
 
+mod animate;
+mod export;
 mod fetch;
 mod keys;
 mod list;
@@ -33,10 +35,12 @@ mod listen;
 mod lyricview;
 mod m3u;
 mod mini;
+mod motion_gl;
 mod moving;
 mod open;
 mod photos;
 mod playing;
+mod popout;
 mod scrobble;
 mod settings;
 mod setup;
@@ -51,6 +55,8 @@ mod visualizer;
 pub use shell::Shell;
 
 const SEARCH_ID: &str = "library-search";
+/// How long a window in which nothing happens goes without a frame.
+const IDLE: Duration = Duration::from_secs(5);
 
 /// Whether each word of `query` (lowercase) is in the track's title, artist, album, genre or
 /// file path.
@@ -173,6 +179,8 @@ enum Action {
     FindCover(Vec<i64>),
     /// Opens the moving-cover window for these songs.
     MovingCover(Vec<i64>),
+    /// Opens the animated-cover window for these songs.
+    AnimateCover(Vec<i64>),
     /// Play this track from the whole library, in sort order.
     StartLibrary(i64),
     /// Play a list from this row, in the order shown.
@@ -250,7 +258,7 @@ pub struct Skratch {
     action: Option<Action>,
     last_save: Instant,
     /// What the last save wrote, so an unchanged state is not written again.
-    saved: u64,
+    saved: crate::state::Saved,
     last_desktop: Instant,
     downloader: Downloader,
     data_dir: PathBuf,
@@ -269,15 +277,18 @@ pub struct Skratch {
     selected: HashSet<i64>,
     /// The row last clicked, where a shift-click range starts.
     anchor: Option<i64>,
-    /// The track ids in the list being shown this frame, in order.
+    /// The track ids prepared by Tidy Up for this frame, in order.
     visible: Vec<i64>,
+    /// The cached track ids shown by a song list on the current page.
+    visible_list: Option<Arc<[i64]>>,
     /// The songs the Now Playing list showed last frame, for its Select all.
-    list_ids: Vec<i64>,
+    list_ids: Arc<[i64]>,
     /// A cover image being chosen for every selected track.
     pick_rx: Option<mpsc::Receiver<Result<Option<Vec<u8>>, String>>>,
     fill_open: bool,
     cover: Option<CoverSearch>,
     moving: moving::Covers,
+    anim: animate::Anim,
     fetch: Option<fetch::TagFetch>,
     logo: eframe::egui::TextureHandle,
     accent: Color32,
@@ -363,7 +374,10 @@ impl Skratch {
         inbox: skratch::open::Inbox,
     ) -> Self {
         let ctx = cc.egui_ctx.clone();
-        let wake: Arc<dyn Fn() + Send + Sync> = Arc::new(move || ctx.request_repaint());
+        let wake: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
+            ctx.request_repaint();
+            shell::nudge();
+        });
         style::apply(&cc.egui_ctx, style::accent(), style::panel());
         let state_path = data_dir.join("player.json");
         let mut messages = Vec::new();
@@ -454,18 +468,20 @@ impl Skratch {
             unmuted: 70.0,
             action: None,
             last_save: Instant::now(),
-            saved: 0,
+            saved: Default::default(),
             last_desktop: Instant::now(),
             select_mode: false,
             dialog_picks: false,
             selected: HashSet::new(),
             anchor: None,
             visible: Vec::new(),
-            list_ids: Vec::new(),
+            visible_list: None,
+            list_ids: Arc::default(),
             pick_rx: None,
             fill_open: false,
             cover: None,
             moving: moving::Covers::default(),
+            anim: animate::Anim::default(),
             fetch: None,
             logo: style::load_logo(&cc.egui_ctx),
             accent: style::accent(),
@@ -767,6 +783,10 @@ impl Skratch {
                 self.open_moving(ids);
                 Ok(())
             }
+            Action::AnimateCover(ids) => {
+                self.open_animate(ids);
+                Ok(())
+            }
             Action::Select(index) => {
                 self.state.queue.select(index);
                 self.start_current(0.0);
@@ -905,6 +925,7 @@ impl Skratch {
                     self.sources = sources;
                     self.tracks = tracks;
                     self.art.invalidate_changed();
+                    self.anim.refresh();
                     self.listen.tidy = None;
                     self.by_id = self
                         .tracks
@@ -1321,6 +1342,8 @@ impl Skratch {
             *value += (target - *value) * (1.0 - (-rate * dt).exp());
         };
         let effects = self.state.effects.clone();
+        // the player bar, with its record, arm and seek bar, is on the screen
+        let bar = !(self.mini.on || self.viz.full || self.video.full);
         let playing = if self.playing { 1.0 } else { 0.0 };
         let scrubbing = self.scrubbing && effects.scratch();
         ease(&mut self.spin_speed, playing, 2.5);
@@ -1349,7 +1372,7 @@ impl Skratch {
         }
         self.scrubbing = false;
         let now = ctx.input(|i| i.time);
-        let art_path = self.current().and_then(|t| t.artwork.clone());
+        let art_path = self.current().and_then(|t| t.cover().map(PathBuf::from));
         if art_path != self.shown_art {
             self.prev_art = self.shown_art.take();
             self.shown_art = art_path;
@@ -1361,14 +1384,19 @@ impl Skratch {
             ctx.request_repaint();
         }
         if let Some(path) = self.current().map(|t| t.path.clone()) {
-            self.beat = self
-                .reactive
-                .level(ctx, &path, self.state.position, self.playing);
+            let (level, moving) =
+                self.reactive
+                    .level(ctx, &path, self.state.position, self.playing);
+            self.beat = level;
+            // full screen the visualizer asks for its own frames, and a video shows no beat
+            if moving && (bar || (self.mini.on && effects.seek_life())) {
+                ctx.request_repaint();
+            }
         } else {
             self.beat = 0.0;
         }
         let target = match self.current() {
-            Some(t) => match t.artwork.as_deref() {
+            Some(t) => match t.cover() {
                 // Hold the current colour while the cover loads instead of detouring via the seed hue.
                 Some(path) if self.art.loading(path) => self.accent,
                 path => self
@@ -1414,10 +1442,10 @@ impl Skratch {
             ctx.request_repaint();
         }
         style::fit(ctx);
-        if self.spin_speed > 0.005
+        let turning = self.spin_speed > 0.005
             || (self.arm - lowered).abs() > 0.002
-            || self.arm_velocity.abs() > 0.002
-        {
+            || self.arm_velocity.abs() > 0.002;
+        if turning && (bar || (self.viz.full && self.state.visualizer.record)) {
             ctx.request_repaint();
         }
     }
@@ -1482,22 +1510,26 @@ impl Skratch {
     }
 
     fn player_bar(&mut self, ui: &mut egui::Ui, radius: u8) {
-        let track = self.current().cloned();
-        if let Some(track) = &track {
+        let row = self.state.queue.current_id().and_then(|id| self.row_of(id));
+        let track = row.map(|i| open::row(&self.tracks, &self.open.temps, i));
+        if let Some(track) = track {
             self.reactive.track(ui.ctx(), &track.path);
         }
         let accent = self.accent;
-        let art = track
-            .as_ref()
-            .and_then(|t| t.artwork.as_deref())
-            .and_then(|path| self.art.texture(path));
-        let glow = track
-            .as_ref()
-            .and_then(|t| t.artwork.as_deref())
-            .and_then(|path| self.art.glow(path));
-        let label = track.as_ref().map_or(accent, |t| {
+        let cover = track.and_then(Track::cover);
+        let art = cover.and_then(|path| self.art.texture(path));
+        let glow = cover.and_then(|path| self.art.glow(path));
+        let label = track.map_or(accent, |t| {
             style::seed_color(&format!("{}{}", t.artist, t.album))
         });
+        let track_id = track.map(|t| t.id);
+        let title = track
+            .map(|t| rtl_display(&t.title))
+            .unwrap_or("Choose something to play".into());
+        let artist = track
+            .map(|t| shown(&t.artist, "Unknown artist"))
+            .unwrap_or("Skratch".into());
+        let (title, artist) = (RichText::new(title), RichText::new(artist));
         let (art_mix, old_art, old_glow) = self.crossfade(ui.ctx());
         let progress = (self.state.position / self.duration.max(1.0)).clamp(0.0, 1.0) as f32;
         let theme = style::theme();
@@ -1559,7 +1591,7 @@ impl Skratch {
                             }
                         }
                         // no cover: wash the bar with the track's own colour instead
-                        None if track.is_some() => {
+                        None if track_id.is_some() => {
                             ui.painter()
                                 .rect_filled(bar, round, label.gamma_multiply(0.08 * mood));
                         }
@@ -1578,13 +1610,13 @@ impl Skratch {
                             self.selected.clear();
                             self.rebuild();
                         }
-                        if let Some(track) = &track {
+                        if let Some(id) = track_id {
                             egui::Popup::context_menu(&response).show(|ui| {
                                 let menu = list::Menu {
-                                    play: Action::StartIds(vec![track.id]),
+                                    play: Action::StartIds(vec![id]),
                                     remove: None,
                                 };
-                                self.track_actions(ui, &[track.id], menu)
+                                self.track_actions(ui, &[id], menu)
                             });
                         }
                         let center = egui::pos2(rect.left() + 56.0, rect.center().y);
@@ -1611,29 +1643,17 @@ impl Skratch {
                                 ui.vertical(|ui| {
                                     ui.add(
                                         egui::Label::new(
-                                            RichText::new(
-                                                track
-                                                    .as_ref()
-                                                    .map(|t| rtl_display(&t.title))
-                                                    .unwrap_or("Choose something to play".into()),
-                                            )
-                                            .size(style::size::SUBHEAD)
-                                            .strong()
-                                            .color(style::cream()),
+                                            title
+                                                .size(style::size::SUBHEAD)
+                                                .strong()
+                                                .color(style::cream()),
                                         )
                                         .truncate(),
                                     );
-                                    let artist = RichText::new(
-                                        track
-                                            .as_ref()
-                                            .map(|t| shown(&t.artist, "Unknown artist"))
-                                            .unwrap_or("Skratch".into()),
-                                    )
-                                    .size(style::size::BODY)
-                                    .color(accent);
-                                    match &track {
+                                    let artist = artist.size(style::size::BODY).color(accent);
+                                    match track_id {
                                         // the artist is a link to their page
-                                        Some(t) => {
+                                        Some(id) => {
                                             let link = ui
                                                 .add(
                                                     egui::Label::new(artist)
@@ -1642,7 +1662,7 @@ impl Skratch {
                                                 .on_hover_cursor(egui::CursorIcon::PointingHand)
                                                 .on_hover_text("Go to the artist");
                                             if link.clicked() {
-                                                self.action = Some(Action::Go(t.id, true));
+                                                self.action = Some(Action::Go(id, true));
                                             }
                                         }
                                         None => {
@@ -1737,7 +1757,7 @@ impl Skratch {
                                         icon,
                                         46.0,
                                         Some(accent),
-                                        track.is_some(),
+                                        track_id.is_some(),
                                     )
                                     .on_hover_text(self.tip(
                                         if self.playing { "Pause" } else { "Play" },
@@ -1961,16 +1981,21 @@ impl Skratch {
         ));
     }
 
+    fn visible_ids(&self) -> &[i64] {
+        self.visible_list.as_deref().unwrap_or(&self.visible)
+    }
+
     /// The selected tracks in the order they are listed.
     fn selected_ids(&self) -> Vec<i64> {
-        if self.visible.is_empty() {
+        let visible = self.visible_ids();
+        if visible.is_empty() {
             self.tracks
                 .iter()
                 .map(|t| t.id)
                 .filter(|id| self.selected.contains(id))
                 .collect()
         } else {
-            self.visible
+            visible
                 .iter()
                 .copied()
                 .filter(|id| self.selected.contains(id))
@@ -2076,14 +2101,14 @@ impl Skratch {
         });
     }
 
-    fn select_bar(&mut self, ui: &mut egui::Ui, ids: Vec<i64>) {
-        self.visible = ids;
+    fn select_bar(&mut self, ui: &mut egui::Ui, ids: Arc<[i64]>) {
+        self.visible_list = Some(Arc::clone(&ids));
         let typing = ui.ctx().wants_keyboard_input();
         if !typing
             && self.select_mode
             && ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::A))
         {
-            self.selected.extend(self.visible.iter().copied());
+            self.selected.extend(ids.iter().copied());
         }
         self.job_line(ui);
         ui.horizontal(|ui| {
@@ -2095,7 +2120,7 @@ impl Skratch {
             }
             if self.select_mode {
                 if ui.button("Select All").clicked() {
-                    self.selected.extend(self.visible.iter().copied());
+                    self.selected.extend(ids.iter().copied());
                 }
                 if ui.button("Clear").clicked() {
                     self.selected.clear();
@@ -2132,55 +2157,89 @@ impl Skratch {
             })
             .collect();
         let matched = rows.iter().filter(|r| r.2.is_some()).count();
-        let (mut open, mut apply) = (true, false);
-        egui::Window::new("Fix tags from filenames")
-            .open(&mut open)
-            .default_pos(ctx.content_rect().center() - egui::vec2(340.0, 230.0))
-            .collapsible(false)
-            .default_width(680.0)
-            .show(ctx, |ui| {
-                ui.label("Filename pattern");
-                ui.add(egui::TextEdit::singleline(&mut self.state.tag_pattern).desired_width(f32::INFINITY).font(egui::TextStyle::Monospace));
-                ui.horizontal(|ui| {
-                    for preset in ["{artist} - {title}", "{title} - {artist}", "{track}. {artist} - {title}", "{artist} - {album} - {title}"] {
-                        if ui.small_button(preset).clicked() {
-                            self.state.tag_pattern = preset.into();
-                        }
-                    }
-                });
-                ui.label(RichText::new("Placeholders: {artist} {title} {album} {track}. A featured artist (ft. / feat. / featuring) is found automatically and added to the title as (feat. X).").small().weak());
-                ui.separator();
-                style::scroll().max_height(320.0).show_rows(ui, 20.0, rows.len(), |ui, range| {
-                    for (_, stem, result) in &rows[range] {
-                        ui.horizontal(|ui| {
-                            ui.allocate_ui_with_layout(egui::vec2(280.0, 18.0), egui::Layout::left_to_right(egui::Align::Center), |ui| { ui.set_min_size(egui::vec2(280.0, 18.0)); ui.add(egui::Label::new(RichText::new(stem).weak()).truncate()); });
-                            match result {
-                                Some((parsed, _)) => {
-                                    let mut text = format!(
-                                        "{}  -  {}",
-                                        parsed.artist.as_deref().unwrap_or("(keep artist)"),
-                                        parsed.title.as_deref().unwrap_or("(keep title)")
-                                    );
-                                    if let Some(album) = &parsed.album { text.push_str(&format!("   [{album}]")); }
-                                    if let Some(track) = parsed.track_number { text.push_str(&format!("   #{track}")); }
-                                    ui.add(egui::Label::new(RichText::new(text).color(self.accent)).truncate());
-                                }
-                                None => { ui.label(RichText::new("no match, will be left alone").color(style::danger())); }
-                            }
-                        });
-                    }
-                });
-                ui.separator();
+        let (mut apply, mut cancel) = (false, false);
+        let (size, min) = (egui::vec2(720.0, 580.0), egui::vec2(520.0, 360.0));
+        let right = self.state.look.buttons_right;
+        let accent = self.accent;
+        let pattern = &mut self.state.tag_pattern;
+        let open = popout::show(ctx, "Fix tags from filenames", size, min, right, |ui| {
+            popout::footer(ui, "fill-footer", |ui| {
                 ui.label(format!("{matched} of {} tracks match. Tags are written into the files themselves; filenames stay the same.", rows.len()));
                 ui.horizontal(|ui| {
-                    if ui.add_enabled(matched > 0, egui::Button::new(format!("Apply to {matched} tracks"))).clicked() {
+                    if ui
+                        .add_enabled(
+                            matched > 0,
+                            egui::Button::new(format!("Apply to {matched} tracks")),
+                        )
+                        .clicked()
+                    {
                         apply = true;
                     }
                     if ui.button("Cancel").clicked() {
-                        self.fill_open = false;
+                        cancel = true;
                     }
                 });
             });
+            ui.label("Filename pattern");
+            ui.add(
+                egui::TextEdit::singleline(pattern)
+                    .desired_width(f32::INFINITY)
+                    .font(egui::TextStyle::Monospace),
+            );
+            ui.horizontal(|ui| {
+                for preset in [
+                    "{artist} - {title}",
+                    "{title} - {artist}",
+                    "{track}. {artist} - {title}",
+                    "{artist} - {album} - {title}",
+                ] {
+                    if ui.small_button(preset).clicked() {
+                        *pattern = preset.into();
+                    }
+                }
+            });
+            ui.label(RichText::new("Placeholders: {artist} {title} {album} {track}. A featured artist (ft. / feat. / featuring) is found automatically and added to the title as (feat. X).").small().weak());
+            ui.separator();
+            style::scroll().show_rows(ui, 20.0, rows.len(), |ui, range| {
+                let half = (ui.available_width() * 0.42).max(150.0);
+                for (_, stem, result) in &rows[range] {
+                    ui.horizontal(|ui| {
+                        ui.allocate_ui_with_layout(
+                            egui::vec2(half, 18.0),
+                            egui::Layout::left_to_right(egui::Align::Center),
+                            |ui| {
+                                ui.set_min_size(egui::vec2(half, 18.0));
+                                ui.add(egui::Label::new(RichText::new(stem).weak()).truncate());
+                            },
+                        );
+                        match result {
+                            Some((parsed, _)) => {
+                                let mut text = format!(
+                                    "{}  -  {}",
+                                    parsed.artist.as_deref().unwrap_or("(keep artist)"),
+                                    parsed.title.as_deref().unwrap_or("(keep title)")
+                                );
+                                if let Some(album) = &parsed.album {
+                                    text.push_str(&format!("   [{album}]"));
+                                }
+                                if let Some(track) = parsed.track_number {
+                                    text.push_str(&format!("   #{track}"));
+                                }
+                                ui.add(
+                                    egui::Label::new(RichText::new(text).color(accent)).truncate(),
+                                );
+                            }
+                            None => {
+                                ui.label(
+                                    RichText::new("no match, will be left alone")
+                                        .color(style::danger()),
+                                );
+                            }
+                        }
+                    });
+                }
+            });
+        });
         if apply {
             let edits = rows
                 .into_iter()
@@ -2190,7 +2249,7 @@ impl Skratch {
             self.fill_open = false;
             self.select_mode = false;
             self.selected.clear();
-        } else if !open {
+        } else if cancel || !open {
             self.fill_open = false;
         }
     }
@@ -2297,10 +2356,14 @@ impl Skratch {
                     ui.heading(rtl_display(&group.name).as_ref()); ui.label(rtl_display(&group.subtitle).as_ref());
                     self.song_list(ui, list::Kind::Group(group_index));
                 } else {
-                    let missing: Vec<i64> = self.filtered.iter().map(|i| &self.tracks[*i]).filter(|t| t.artwork.is_none()).map(|t| t.id).collect();
-                    if self.view == View::Albums && !missing.is_empty() {
-                        let label = format!("Find covers for the {} tracks without one...", missing.len());
-                        if ui.button(label).clicked() { self.action = Some(Action::FindCover(missing)); }
+                    if self.view == View::Albums {
+                        let missing = self.lists.missing_cover_count(&self.tracks, &self.filtered);
+                        if missing > 0
+                            && ui.button(format!("Find covers for the {missing} tracks without one...")).clicked()
+                        {
+                            let ids = list::missing_cover_ids(&self.tracks, &self.filtered).collect();
+                            self.action = Some(Action::FindCover(ids));
+                        }
                     }
                     let columns = ((ui.available_width() / 180.0) as usize).max(1);
                     let since = ui.input(|i| i.time) - self.shown_at;
@@ -2321,8 +2384,7 @@ impl Skratch {
                                     let photo = (self.view == View::Artists && self.state.artist_photos)
                                         .then(|| self.photos.path(&name))
                                         .flatten();
-                                    let art = photo.or_else(|| group.indices.first().and_then(|i| self.tracks[*i].artwork.clone()));
-                                    let ids: Vec<i64> = group.indices.iter().map(|i| self.tracks[*i].id).collect();
+                                    let art = photo.or_else(|| group.indices.first().and_then(|i| self.tracks[*i].cover().map(PathBuf::from)));
                                     ui.allocate_ui_with_layout(egui::vec2(170.0, 222.0), egui::Layout::top_down(egui::Align::LEFT), |ui| {
                                         const SIZE: f32 = 145.0;
                                         ui.set_min_size(egui::vec2(170.0, 222.0));
@@ -2352,6 +2414,7 @@ impl Skratch {
                                         ui.label(RichText::new(format!("{count} track{}", if count == 1 { "" } else { "s" })).small().weak());
                                         // right-click: what can be done with every song in it
                                         egui::Popup::context_menu(&cover).show(|ui| {
+                                            let ids: Vec<i64> = self.groups[index].indices.iter().map(|i| self.tracks[*i].id).collect();
                                             let menu = self.menu_for(&ids);
                                             self.track_actions(ui, &ids, menu)
                                         });
@@ -2823,64 +2886,12 @@ impl Skratch {
         }
         let embed = &mut self.state.embed_cover;
         let accent = self.accent;
-        let (mut open, mut search, mut apply, mut cancel, mut skip, mut pick) =
-            (true, false, false, false, false, false);
-        egui::Window::new("Find cover online")
-            .open(&mut open)
-            .default_pos(ctx.content_rect().center() - egui::vec2(350.0, 250.0))
-            .collapsible(false)
-            .default_width(700.0)
-            .show(ctx, |ui| {
-                let count = cover.ids.len();
-                let step = if cover.total > 1 { format!("Cover {} of {}  -  ", cover.total - cover.rest.len(), cover.total) } else { String::new() };
-                ui.label(RichText::new(format!("{step}{count} track{}. Double-click a cover to use it.", if count == 1 { "" } else { "s" })).small().weak());
-                ui.horizontal(|ui| {
-                    ui.label("Artist");
-                    let a = ui.add(egui::TextEdit::singleline(&mut cover.artist).desired_width(190.0));
-                    ui.label("Album or title");
-                    let b = ui.add(egui::TextEdit::singleline(&mut cover.query).desired_width(250.0));
-                    let enter = (a.lost_focus() || b.lost_focus()) && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                    if (ui.add_enabled(!cover.working, egui::Button::new("Search")).clicked() || enter) && !cover.working {
-                        search = true;
-                    }
-                    if ui.add_enabled(!cover.working, egui::Button::new("Choose image file...")).clicked() {
-                        pick = true;
-                    }
-                });
-                if !cover.status.is_empty() {
-                    ui.label(RichText::new(&cover.status).color(if cover.working { style::cream_dim() } else { accent }));
-                }
-                style::scroll().max_height(410.0).show(ui, |ui| {
-                    ui.horizontal_wrapped(|ui| {
-                        ui.spacing_mut().item_spacing = egui::vec2(10.0, 10.0);
-                        for (i, found) in cover.found.iter().enumerate().filter(|(_, f)| !f.failed) {
-                            let (rect, response) = ui.allocate_exact_size(egui::vec2(132.0, 190.0), egui::Sense::click());
-                            let art = egui::Rect::from_min_size(rect.min + egui::vec2(2.0, 2.0), egui::vec2(128.0, 128.0));
-                            match &found.texture {
-                                Some(texture) => egui::Image::new((texture.id(), art.size())).corner_radius(6.0).paint_at(ui, art),
-                                None => { ui.painter().rect_filled(art, 6.0, style::raised()); }
-                            }
-                            let painter = ui.painter();
-                            if cover.chosen == Some(i) {
-                                painter.rect_stroke(rect, 8.0, egui::Stroke::new(2.0_f32, accent), egui::StrokeKind::Inside);
-                            } else if response.hovered() {
-                                painter.rect_stroke(rect, 8.0, egui::Stroke::new(1.0_f32, style::cream_dim()), egui::StrokeKind::Inside);
-                            }
-                            let text = painter.with_clip_rect(egui::Rect::from_min_size(rect.min + egui::vec2(0.0, 134.0), egui::vec2(132.0, 34.0)));
-                            let label = painter.layout(found.candidate.label.clone(), egui::FontId::proportional(style::size::SMALL), style::cream(), 124.0);
-                            text.galley(rect.min + egui::vec2(4.0, 137.0), label, style::cream());
-                            painter.text(rect.min + egui::vec2(4.0, 178.0), egui::Align2::LEFT_CENTER, &found.candidate.source, egui::FontId::proportional(style::size::CAPTION), style::cream_dim());
-                            let response = response.on_hover_text(&found.candidate.label);
-                            if response.clicked() {
-                                cover.chosen = Some(i);
-                            }
-                            if response.double_clicked() && !cover.working {
-                                apply = true;
-                            }
-                        }
-                    });
-                });
-                ui.separator();
+        let (mut search, mut apply, mut cancel, mut skip, mut pick) =
+            (false, false, false, false, false);
+        let (size, min) = (egui::vec2(830.0, 640.0), egui::vec2(480.0, 420.0));
+        let right = self.state.look.buttons_right;
+        let mut open = popout::show(ctx, "Find cover online", size, min, right, |ui| {
+            popout::footer(ui, "cover-footer", |ui| {
                 style::checkbox(ui, embed, "Also save into the audio file");
                 ui.label(RichText::new(if *embed {
                     "The cover is written into each audio file, so other players show it too. Files are rewritten safely through a temporary copy."
@@ -2889,17 +2900,140 @@ impl Skratch {
                 }).small().weak());
                 ui.horizontal(|ui| {
                     let more = !cover.rest.is_empty();
-                    if ui.add_enabled(cover.chosen.is_some() && !cover.working, egui::Button::new(if more { "Use this cover, next" } else { "Use this cover" })).clicked() {
+                    if ui
+                        .add_enabled(
+                            cover.chosen.is_some() && !cover.working,
+                            egui::Button::new(if more {
+                                "Use this cover, next"
+                            } else {
+                                "Use this cover"
+                            }),
+                        )
+                        .clicked()
+                    {
                         apply = true;
                     }
                     if more && ui.button("Skip").clicked() {
                         skip = true;
                     }
-                    if ui.button(if cover.total > 1 { "Close" } else { "Cancel" }).clicked() {
+                    if ui
+                        .button(if cover.total > 1 { "Close" } else { "Cancel" })
+                        .clicked()
+                    {
                         cancel = true;
                     }
                 });
             });
+            let count = cover.ids.len();
+            let step = if cover.total > 1 {
+                format!(
+                    "Cover {} of {}  -  ",
+                    cover.total - cover.rest.len(),
+                    cover.total
+                )
+            } else {
+                String::new()
+            };
+            ui.label(
+                RichText::new(format!(
+                    "{step}{count} track{}. Double-click a cover to use it.",
+                    if count == 1 { "" } else { "s" }
+                ))
+                .small()
+                .weak(),
+            );
+            ui.horizontal_wrapped(|ui| {
+                ui.label("Artist");
+                let a = ui.add(egui::TextEdit::singleline(&mut cover.artist).desired_width(190.0));
+                ui.label("Album or title");
+                let b = ui.add(egui::TextEdit::singleline(&mut cover.query).desired_width(250.0));
+                let enter = (a.lost_focus() || b.lost_focus())
+                    && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                if (ui
+                    .add_enabled(!cover.working, egui::Button::new("Search"))
+                    .clicked()
+                    || enter)
+                    && !cover.working
+                {
+                    search = true;
+                }
+                if ui
+                    .add_enabled(!cover.working, egui::Button::new("Choose image file..."))
+                    .clicked()
+                {
+                    pick = true;
+                }
+            });
+            if !cover.status.is_empty() {
+                ui.label(RichText::new(&cover.status).color(if cover.working {
+                    style::cream_dim()
+                } else {
+                    accent
+                }));
+            }
+            style::scroll().show(ui, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing = egui::vec2(10.0, 10.0);
+                    for (i, found) in cover.found.iter().enumerate().filter(|(_, f)| !f.failed) {
+                        let (rect, response) =
+                            ui.allocate_exact_size(egui::vec2(132.0, 190.0), egui::Sense::click());
+                        let art = egui::Rect::from_min_size(
+                            rect.min + egui::vec2(2.0, 2.0),
+                            egui::vec2(128.0, 128.0),
+                        );
+                        match &found.texture {
+                            Some(texture) => egui::Image::new((texture.id(), art.size()))
+                                .corner_radius(6.0)
+                                .paint_at(ui, art),
+                            None => {
+                                ui.painter().rect_filled(art, 6.0, style::raised());
+                            }
+                        }
+                        let painter = ui.painter();
+                        if cover.chosen == Some(i) {
+                            painter.rect_stroke(
+                                rect,
+                                8.0,
+                                egui::Stroke::new(2.0_f32, accent),
+                                egui::StrokeKind::Inside,
+                            );
+                        } else if response.hovered() {
+                            painter.rect_stroke(
+                                rect,
+                                8.0,
+                                egui::Stroke::new(1.0_f32, style::cream_dim()),
+                                egui::StrokeKind::Inside,
+                            );
+                        }
+                        let text = painter.with_clip_rect(egui::Rect::from_min_size(
+                            rect.min + egui::vec2(0.0, 134.0),
+                            egui::vec2(132.0, 34.0),
+                        ));
+                        let label = painter.layout(
+                            found.candidate.label.clone(),
+                            egui::FontId::proportional(style::size::SMALL),
+                            style::cream(),
+                            124.0,
+                        );
+                        text.galley(rect.min + egui::vec2(4.0, 137.0), label, style::cream());
+                        painter.text(
+                            rect.min + egui::vec2(4.0, 178.0),
+                            egui::Align2::LEFT_CENTER,
+                            &found.candidate.source,
+                            egui::FontId::proportional(style::size::CAPTION),
+                            style::cream_dim(),
+                        );
+                        let response = response.on_hover_text(&found.candidate.label);
+                        if response.clicked() {
+                            cover.chosen = Some(i);
+                        }
+                        if response.double_clicked() && !cover.working {
+                            apply = true;
+                        }
+                    }
+                });
+            });
+        });
         if cancel {
             open = false;
         }
@@ -2965,29 +3099,61 @@ impl Skratch {
         let Some(editor) = self.editor.as_mut() else {
             return;
         };
-        let mut open = true;
         let mut save = false;
         let mut find_cover = false;
-        egui::Window::new("Edit tags and filename").open(&mut open).collapsible(false).resizable(false).default_width(560.0).min_width(520.0).show(ctx, |ui| {
-            egui::Grid::new("tag-editor").spacing([12.0, 8.0]).show(ui, |ui| {
-                for (label, value) in [
-                    ("Title", &mut editor.edit.title), ("Artist", &mut editor.edit.artist),
-                    ("Album", &mut editor.edit.album), ("Album artist", &mut editor.edit.album_artist),
-                    ("Genre", &mut editor.edit.genre), ("Year", &mut editor.year),
-                    ("Track number", &mut editor.track), ("Disc number", &mut editor.disc),
-                    ("Filename", &mut editor.edit.filename),
-                ] { ui.label(label); ui.add_sized([340.0, 22.0], egui::TextEdit::singleline(value)); ui.end_row(); }
-            });
-            if ui.button("Find cover online...").clicked() { find_cover = true; }
-            ui.label("Save changes to the original file. The folder and file type stay the same.");
-            if !editor.error.is_empty() { ui.colored_label(style::danger(), &editor.error); }
-            if ui.add_enabled(!editor.saving, egui::Button::new("Save changes")).clicked() {
-                let parse = |text: &str| -> Result<Option<u32>, std::num::ParseIntError> { if text.trim().is_empty() { Ok(None) } else { text.trim().parse().map(Some) } };
-                match (parse(&editor.year), parse(&editor.track), parse(&editor.disc)) {
+        let (size, min) = (egui::vec2(560.0, 460.0), egui::vec2(420.0, 300.0));
+        let right = self.state.look.buttons_right;
+        let open = popout::show(ctx, "Edit tags and filename", size, min, right, |ui| {
+            popout::footer(ui, "edit-footer", |ui| {
+                if ui.button("Find cover online...").clicked() {
+                    find_cover = true;
+                }
+                ui.label(
+                    "Save changes to the original file. The folder and file type stay the same.",
+                );
+                if !editor.error.is_empty() {
+                    ui.colored_label(style::danger(), &editor.error);
+                }
+                if ui
+                    .add_enabled(!editor.saving, egui::Button::new("Save changes"))
+                    .clicked()
+                {
+                    let parse = |text: &str| -> Result<Option<u32>, std::num::ParseIntError> {
+                        if text.trim().is_empty() {
+                            Ok(None)
+                        } else {
+                            text.trim().parse().map(Some)
+                        }
+                    };
+                    match (parse(&editor.year), parse(&editor.track), parse(&editor.disc)) {
                     (Ok(year), Ok(track), Ok(disc)) => { editor.edit.year = year; editor.edit.track_number = track; editor.edit.disc_number = disc; save = true; },
                     _ => editor.error = "Year, track number, and disc number must be whole positive numbers or blank.".into(),
                 }
-            }
+                }
+            });
+            // the boxes take what the labels leave
+            let field = (ui.available_width() - 110.0).max(200.0);
+            style::scroll().show(ui, |ui| {
+                egui::Grid::new("tag-editor")
+                    .spacing([12.0, 8.0])
+                    .show(ui, |ui| {
+                        for (label, value) in [
+                            ("Title", &mut editor.edit.title),
+                            ("Artist", &mut editor.edit.artist),
+                            ("Album", &mut editor.edit.album),
+                            ("Album artist", &mut editor.edit.album_artist),
+                            ("Genre", &mut editor.edit.genre),
+                            ("Year", &mut editor.year),
+                            ("Track number", &mut editor.track),
+                            ("Disc number", &mut editor.disc),
+                            ("Filename", &mut editor.edit.filename),
+                        ] {
+                            ui.label(label);
+                            ui.add_sized([field, 22.0], egui::TextEdit::singleline(value));
+                            ui.end_row();
+                        }
+                    })
+            });
         });
         if find_cover {
             let id = self.editor.as_ref().map(|editor| editor.id);
@@ -3010,7 +3176,7 @@ impl eframe::App for Skratch {
         style::release_after_grab(ctx, raw_input);
     }
 
-    fn update(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
+    fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         online::use_genius_covers(self.state.cover_genius);
         // Escape leaves select mode, wherever the songs are listed
         if self.select_mode
@@ -3035,8 +3201,10 @@ impl eframe::App for Skratch {
             }
         }
         self.visible.clear();
+        self.visible_list = None;
         self.shortcuts(ctx);
         self.animate(ctx);
+        self.poll_motion(ctx, frame);
         let maximized = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
         let theme = style::theme();
         let radius = if maximized {
@@ -3131,6 +3299,7 @@ impl eframe::App for Skratch {
         self.edit_window(ctx);
         self.cover_window(ctx);
         self.moving_window(ctx);
+        self.animate_window(ctx);
         self.news_window(ctx);
         self.fill_window(ctx);
         self.titles_window(ctx);
@@ -3144,10 +3313,13 @@ impl eframe::App for Skratch {
             self.perform(action);
         }
         // Sleep between interaction/events, with a low-rate progress tick during playback.
+        // A theme's file, and the folder of them, are looked at once a second for edits.
         ctx.request_repaint_after(if self.playing {
             Duration::from_millis(250)
-        } else {
+        } else if self.themes.is_file() || self.view == View::Settings {
             Duration::from_secs(1)
+        } else {
+            IDLE
         });
     }
 
@@ -3156,6 +3328,8 @@ impl eframe::App for Skratch {
     }
 
     fn on_exit(&mut self, _: Option<&eframe::glow::Context>) {
+        self.anim.destroy();
+        self.saved = Default::default(); // the position too
         self.save();
     }
 }

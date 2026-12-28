@@ -9,6 +9,7 @@ use crate::{
     library::{self, is_audio_file},
     model::Track,
 };
+use notify::{EventKind, RecursiveMode, Watcher};
 use std::{
     fs::{self, File},
     io,
@@ -19,6 +20,8 @@ use std::{
 
 /// A hand-over older than this was left by a copy that crashed before it could read it.
 const STALE: Duration = Duration::from_secs(60);
+/// Check for a hand-over even if folder notifications are unavailable or missed.
+const INBOX_RECHECK: Duration = Duration::from_secs(5);
 
 /// This copy's place in the data folder: the lock (when it is the copy that listens) and the inbox.
 pub struct Inbox {
@@ -84,8 +87,8 @@ impl Inbox {
         take(&self.dir)
     }
 
-    /// Looks in the inbox a few times a second and sends what it finds down the channel, calling
-    /// `wake` each time. `None` unless this copy holds the lock: only that copy may read it.
+    /// Takes hand-overs as the inbox changes and calls `wake` after delivering them.
+    /// `None` unless this copy holds the lock: only that copy may read it.
     pub fn watch(&self, wake: Arc<dyn Fn() + Send + Sync>) -> Option<mpsc::Receiver<Vec<String>>> {
         self.lock.as_ref()?;
         let (tx, rx) = mpsc::channel();
@@ -93,6 +96,17 @@ impl Inbox {
         std::thread::Builder::new()
             .name("open-inbox".into())
             .spawn(move || {
+                let (notify_tx, notify_rx) = mpsc::sync_channel(1);
+                let _watcher = fs::create_dir_all(&dir).ok().and_then(|()| {
+                    let changed = notify_tx.clone();
+                    let mut watcher = notify::recommended_watcher(move |event| {
+                        signal_inbox_change(&changed, event);
+                    })
+                    .ok()?;
+                    watcher.watch(&dir, RecursiveMode::NonRecursive).ok()?;
+                    Some(watcher)
+                });
+                // Keep notify_tx alive so the same timed wait works without a watcher.
                 loop {
                     let args = take(&dir);
                     if !args.is_empty() {
@@ -101,11 +115,18 @@ impl Inbox {
                         }
                         wake();
                     }
-                    std::thread::sleep(Duration::from_millis(250));
+                    let _ = notify_rx.recv_timeout(INBOX_RECHECK);
                 }
             })
             .ok()?;
         Some(rx)
+    }
+}
+
+fn signal_inbox_change(tx: &mpsc::SyncSender<()>, event: notify::Result<notify::Event>) {
+    // Listing and reading the inbox can themselves generate Access events.
+    if !matches!(event, Ok(event) if matches!(event.kind, EventKind::Access(_))) {
+        let _ = tx.try_send(());
     }
 }
 
@@ -365,6 +386,41 @@ mod tests {
         assert_eq!(claimed.take(), ["/m/new.mp3"]);
     }
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn listing_the_inbox_generates_access_without_waking_the_listener() {
+        use notify::event::AccessKind;
+
+        let temp = tempfile::tempdir().unwrap();
+        let (raw_tx, raw_rx) = mpsc::channel();
+        let (wake_tx, wake_rx) = mpsc::sync_channel(1);
+        let mut watcher =
+            notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
+                if let Ok(event) = &event {
+                    let _ = raw_tx.send(event.kind);
+                }
+                signal_inbox_change(&wake_tx, event);
+            })
+            .unwrap();
+        watcher
+            .watch(temp.path(), RecursiveMode::NonRecursive)
+            .unwrap();
+
+        assert!(take(temp.path()).is_empty());
+        assert!(matches!(
+            raw_rx.recv_timeout(Duration::from_secs(2)).unwrap(),
+            EventKind::Access(AccessKind::Open(_))
+        ));
+        assert_eq!(
+            wake_rx.recv_timeout(Duration::from_millis(100)),
+            Err(mpsc::RecvTimeoutError::Timeout)
+        );
+        assert_eq!(INBOX_RECHECK, Duration::from_secs(5));
+
+        fs::write(temp.path().join("new.json"), b"[]").unwrap();
+        wake_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+    }
+
     #[test]
     fn the_listener_gets_what_is_sent() {
         let temp = tempfile::tempdir().unwrap();
@@ -374,7 +430,7 @@ mod tests {
             .send(&args(&["/m/a.mp3"]))
             .unwrap();
         assert_eq!(
-            rx.recv_timeout(Duration::from_secs(5)).unwrap(),
+            rx.recv_timeout(Duration::from_secs(2)).unwrap(),
             [full("/m/a.mp3")]
         );
     }

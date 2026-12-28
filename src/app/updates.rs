@@ -1,6 +1,6 @@
 //! Skratch's own updates: the check on start and from Settings, and the small notice that offers
 //! a newer version (the work itself is in `skratch::update`).
-use super::Skratch;
+use super::{Skratch, popout};
 use crate::style;
 use eframe::egui::{self, Frame, RichText, text::LayoutJob};
 use skratch::update::{self, Msg, Release};
@@ -130,20 +130,11 @@ impl Skratch {
         let Some(text) = &self.updates.news else {
             return;
         };
-        let mut open = true;
-        let area = ctx.content_rect();
-        egui::Window::new("What's New")
-            .open(&mut open)
-            .collapsible(false)
-            .resizable(false)
-            .default_pos(area.center() - egui::vec2(230.0, 220.0))
-            .show(ctx, |ui| {
-                ui.set_width(460.0_f32.min(area.width() - 60.0));
-                style::scroll()
-                    .max_height((area.height() - 220.0).clamp(120.0, 460.0))
-                    .show(ui, |ui| markdown(ui, text));
-            });
-        if !open {
+        let (size, min) = (egui::vec2(500.0, 540.0), egui::vec2(320.0, 240.0));
+        let right = self.state.look.buttons_right;
+        if !popout::show(ctx, "What's New", size, min, right, |ui| {
+            style::scroll().show(ui, |ui| markdown(ui, text));
+        }) {
             self.updates.news = None;
         }
     }

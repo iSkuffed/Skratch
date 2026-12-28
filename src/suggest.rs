@@ -215,23 +215,38 @@ pub fn changes(track: &Track, edit: &MetadataEdit) -> Vec<Change> {
     .collect()
 }
 
-/// Whether the song is worth looking up: something is missing and the user has not already
-/// answered (or the last look found nothing less than a week ago).
-pub fn wanted(track: &Track, now: i64) -> bool {
-    if track.title.trim().is_empty() {
-        return false;
+/// When a song with missing information can next be looked up.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Eligibility {
+    Ineligible,
+    Ready,
+    RetryAt(i64),
+}
+
+pub fn eligibility(track: &Track, now: i64) -> Eligibility {
+    if track.title.trim().is_empty()
+        || matches!(track.suggest, SUGGEST_NEVER | SUGGEST_APPLIED)
+        || (!track.album.trim().is_empty()
+            && track.year.is_some()
+            && track.track_number.is_some()
+            && track.artwork.is_some())
+    {
+        return Eligibility::Ineligible;
     }
-    match track.suggest {
-        SUGGEST_NEVER | SUGGEST_APPLIED => return false,
-        SUGGEST_NOTHING if track.suggest_at.is_some_and(|at| now - at < NOTHING_TTL) => {
-            return false;
+    if track.suggest == SUGGEST_NOTHING
+        && let Some(at) = track.suggest_at
+    {
+        let retry_at = at.saturating_add(NOTHING_TTL);
+        if now < retry_at {
+            return Eligibility::RetryAt(retry_at);
         }
-        _ => {}
     }
-    track.album.trim().is_empty()
-        || track.year.is_none()
-        || track.track_number.is_none()
-        || track.artwork.is_none()
+    Eligibility::Ready
+}
+
+/// Whether the song is worth looking up now.
+pub fn wanted(track: &Track, now: i64) -> bool {
+    eligibility(track, now) == Eligibility::Ready
 }
 
 /// Whether a match is by the artist the song already names (a cover version by someone else
@@ -536,8 +551,15 @@ mod tests {
         assert!(!wanted(&track, now));
         track.suggest = SUGGEST_NOTHING;
         track.suggest_at = Some(now - 3600);
+        assert_eq!(
+            eligibility(&track, now),
+            Eligibility::RetryAt(now - 3600 + NOTHING_TTL)
+        );
         assert!(!wanted(&track, now), "looked an hour ago");
-        track.suggest_at = Some(now - NOTHING_TTL - 1);
+        track.artwork = Some("cover.png".into());
+        assert_eq!(eligibility(&track, now), Eligibility::Ineligible);
+        track.artwork = None;
+        track.suggest_at = Some(now - NOTHING_TTL);
         assert!(wanted(&track, now), "a week has passed");
         track.title = " ".into();
         assert!(!wanted(&track, now));

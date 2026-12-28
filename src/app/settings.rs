@@ -470,7 +470,7 @@ static SETTINGS: &[Setting] = &[
     ),
     switch(
         "Moving Covers",
-        "Songs that have a moving cover show it on Now Playing instead of the still cover. Off, they only show the still one.",
+        "Songs that have a moving or animated cover show it on Now Playing and in the mini player instead of the still cover. Off, they only show the still one.",
         Group::Effects,
         PAGE | DRAWER,
         |s| !s.moving_off,

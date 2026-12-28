@@ -8,11 +8,12 @@ use crate::{
 use eframe::egui::{self, Color32, ColorImage, CornerRadius, Rect, TextureHandle, pos2};
 use std::{
     path::{Path, PathBuf},
-    sync::mpsc,
+    sync::{LazyLock, mpsc},
     time::{Duration, Instant, SystemTime},
 };
 
 /// One theme the picker offers.
+#[derive(Clone)]
 pub struct Entry {
     pub key: String,
     pub name: String,
@@ -31,24 +32,33 @@ pub struct Themes {
     loaded: Option<(PathBuf, Option<SystemTime>)>,
 }
 
+static BUILT_IN_ENTRIES: LazyLock<Vec<Entry>> = LazyLock::new(|| {
+    theme::BUILT_IN
+        .iter()
+        .map(|(key, text)| Entry {
+            key: key.to_string(),
+            name: theme::parse(text).map(|t| t.name).unwrap_or_default(),
+            path: None,
+            stamp: None,
+        })
+        .collect()
+});
+
 fn stamp(path: &Path) -> Option<SystemTime> {
     path.metadata().and_then(|meta| meta.modified()).ok()
 }
 
 impl Themes {
+    /// Whether the theme in use is a file of the user's, which may be edited at any time.
+    pub(super) fn is_file(&self) -> bool {
+        self.loaded.is_some()
+    }
+
     /// Lists the built-in themes and the `*.toml` files in `dir`. A user file with a built-in
     /// theme's name takes its place. Files are only read again when they change.
     fn scan(&mut self, dir: &Path) {
         let old = std::mem::take(&mut self.list);
-        let mut list: Vec<Entry> = theme::BUILT_IN
-            .iter()
-            .map(|(key, text)| Entry {
-                key: key.to_string(),
-                name: theme::parse(text).map(|t| t.name).unwrap_or_default(),
-                path: None,
-                stamp: None,
-            })
-            .collect();
+        let mut list = BUILT_IN_ENTRIES.clone();
         let mut files: Vec<PathBuf> = std::fs::read_dir(dir)
             .into_iter()
             .flatten()
@@ -90,8 +100,9 @@ impl Themes {
 #[derive(Default)]
 pub struct Backdrop {
     /// What the picture is made from: the file, the blur and the saturation.
-    key: Option<String>,
-    rx: Option<mpsc::Receiver<(String, Option<ColorImage>)>>,
+    source: Option<Source<PathBuf>>,
+    file: Option<PathBuf>,
+    rx: Option<mpsc::Receiver<Option<ColorImage>>>,
     picture: Option<TextureHandle>,
     /// The picture before, fading out under the new one.
     previous: Option<TextureHandle>,
@@ -99,6 +110,59 @@ pub struct Backdrop {
     gradient: Option<(Vec<Color32>, TextureHandle)>,
     /// Where the backdrop was last painted: the window.
     rect: Option<Rect>,
+}
+
+#[derive(Clone, PartialEq)]
+enum Source<P> {
+    Movie(egui::TextureId),
+    File {
+        path: P,
+        dir: Option<P>,
+        blur: u32,
+        saturation: u32,
+    },
+}
+
+impl Source<PathBuf> {
+    fn borrowed(&self) -> Source<&Path> {
+        match self {
+            Self::Movie(id) => Source::Movie(*id),
+            Self::File {
+                path,
+                dir,
+                blur,
+                saturation,
+            } => Source::File {
+                path,
+                dir: dir.as_deref(),
+                blur: *blur,
+                saturation: *saturation,
+            },
+        }
+    }
+}
+
+impl Source<&Path> {
+    fn owned(self) -> Source<PathBuf> {
+        match self {
+            Self::Movie(id) => Source::Movie(id),
+            Self::File {
+                path,
+                dir,
+                blur,
+                saturation,
+            } => Source::File {
+                path: path.to_path_buf(),
+                dir: dir.map(Path::to_path_buf),
+                blur,
+                saturation,
+            },
+        }
+    }
+}
+
+fn same_stops(old: &[Color32], new: &[theme::Hex]) -> bool {
+    old.iter().copied().eq(new.iter().map(|hex| hex.0))
 }
 
 /// `path`'s picture shrunk, blurred and made more colourful. Blurring a 64 px copy is quick
@@ -361,57 +425,89 @@ impl Skratch {
         let moving = (b.kind == BackdropKind::Cover && b.blur > 0.5)
             .then(|| self.moving.back.texture.clone())
             .flatten();
+        let file = |path, dir| Source::File {
+            path,
+            dir,
+            blur: b.blur.to_bits(),
+            saturation: b.saturation.to_bits(),
+        };
         let source = match b.kind {
-            _ if moving.is_some() => None,
-            BackdropKind::Cover => self.current().and_then(|t| t.artwork.clone()),
-            BackdropKind::Image if !b.image.is_empty() => Some(theme.path(&b.image)),
+            _ if moving.is_some() => moving.as_ref().map(|texture| Source::Movie(texture.id())),
+            BackdropKind::Cover => self
+                .current()
+                .and_then(|t| t.cover())
+                .map(|p| file(p, None)),
+            BackdropKind::Image if !b.image.is_empty() => {
+                let path = Path::new(&b.image);
+                Some(file(
+                    path,
+                    (!path.is_absolute())
+                        .then_some(theme.dir.as_deref())
+                        .flatten(),
+                ))
+            }
             _ => None,
         };
-        let key = source
-            .as_ref()
-            .map(|path| format!("{}|{}|{}", path.display(), b.blur, b.saturation))
-            .or_else(|| moving.as_ref().map(|texture| format!("{:?}", texture.id())));
+        let change = (source != self.backdrop.source.as_ref().map(Source::borrowed))
+            .then(|| source.map(Source::owned));
         let backdrop = &mut self.backdrop;
-        if key != backdrop.key {
-            backdrop.key = key.clone();
-            backdrop.rx = None;
-            match (key, source) {
-                (Some(key), Some(path)) => {
+        if let Some(source) = change {
+            let file = match &source {
+                Some(Source::File { path, dir, .. }) => Some(
+                    dir.as_ref()
+                        .map_or_else(|| path.clone(), |dir| dir.join(path)),
+                ),
+                _ => None,
+            };
+            // A cover and an image theme can point at the same file.
+            let settings = |source: &Option<Source<PathBuf>>| match source {
+                Some(Source::File {
+                    blur, saturation, ..
+                }) => Some((*blur, *saturation)),
+                _ => None,
+            };
+            let needs_picture = file.as_ref().map(|p| p.as_os_str())
+                != backdrop.file.as_ref().map(|p| p.as_os_str())
+                || settings(&source) != settings(&backdrop.source)
+                || file.is_none();
+            if needs_picture {
+                // Each request owns its receiver. An older blur may finish after it is replaced.
+                backdrop.rx = None;
+                if let Some(path) = file.clone() {
                     let (tx, rx) = mpsc::channel();
                     let (blur, saturation, wake) = (b.blur, b.saturation, self.wake.clone());
                     std::thread::spawn(move || {
-                        let _ = tx.send((key, blurred(&path, blur, saturation)));
+                        let _ = tx.send(blurred(&path, blur, saturation));
                         wake();
                     });
                     backdrop.rx = Some(rx);
-                }
-                _ => {
+                } else {
                     backdrop.previous = backdrop.picture.take();
                     backdrop.picture = moving;
                     backdrop.since = now;
                 }
             }
+            backdrop.source = source;
+            backdrop.file = file;
         }
-        if let Some(Ok((key, image))) = backdrop.rx.as_ref().map(|rx| rx.try_recv()) {
+        if let Some(Ok(image)) = backdrop.rx.as_ref().map(|rx| rx.try_recv()) {
             backdrop.rx = None;
-            if backdrop.key.as_ref() == Some(&key) {
-                backdrop.previous = backdrop.picture.take();
-                backdrop.picture = image.map(|image| {
-                    ui.ctx()
-                        .load_texture("backdrop", image, egui::TextureOptions::LINEAR)
-                });
-                backdrop.since = now;
-            }
+            backdrop.previous = backdrop.picture.take();
+            backdrop.picture = image.map(|image| {
+                ui.ctx()
+                    .load_texture("backdrop", image, egui::TextureOptions::LINEAR)
+            });
+            backdrop.since = now;
         }
         backdrop.rect = Some(rect);
         let round = CornerRadius::same(radius);
-        let stops: Vec<Color32> = b.gradient.iter().map(|hex| hex.0).collect();
-        if !stops.is_empty() {
+        if !b.gradient.is_empty() {
             if backdrop
                 .gradient
                 .as_ref()
-                .is_none_or(|(old, _)| *old != stops)
+                .is_none_or(|(old, _)| !same_stops(old, &b.gradient))
             {
+                let stops = b.gradient.iter().map(|hex| hex.0).collect::<Vec<_>>();
                 let texture = ui.ctx().load_texture(
                     "backdrop-gradient",
                     gradient_image(&stops),
@@ -481,7 +577,7 @@ impl Skratch {
         let soft = style::theme().glass.frost;
         // always frosted, halo or not: switching it on only when the swelling halo came near
         // made the whole panel flash with the bass
-        if soft <= 0.0 {
+        if soft <= 0.0 || !ui.is_rect_visible(card) {
             return;
         }
         let b = &self.backdrop;
@@ -521,7 +617,7 @@ impl Skratch {
         }
         if let Some((centre, discs)) = &self.halo_last {
             for &(r, colour) in discs {
-                painter.add(style::soft_disc(*centre, r, soft, colour));
+                style::soft_disc(&painter, *centre, r, soft, colour);
             }
         }
         // the visualizer's bars are quads, four vertices each; under glass they blur
@@ -531,7 +627,7 @@ impl Skratch {
             .iter()
             .flat_map(|m| m.vertices.chunks_exact(4))
         {
-            let bar = Rect::from_points(&quad.iter().map(|v| v.pos).collect::<Vec<_>>());
+            let bar = Rect::from_points(&[quad[0].pos, quad[1].pos, quad[2].pos, quad[3].pos]);
             if bar.intersects(reach) {
                 // epaint blurs no wider than a shape's narrowest side, so each bar is widened
                 // first, and dimmed to carry the same light spread over more room
@@ -573,6 +669,52 @@ fn renamed(text: &str, name: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cached_builtin_names_match_parsing_the_themes() {
+        for (entry, (key, toml)) in BUILT_IN_ENTRIES.iter().zip(theme::BUILT_IN.iter()) {
+            assert_eq!(entry.key, *key);
+            assert_eq!(entry.name, theme::parse(toml).unwrap().name);
+        }
+    }
+
+    #[test]
+    fn comparing_gradient_stops_matches_collecting_them() {
+        let current = [theme::Hex(Color32::BLUE), theme::Hex(Color32::RED)];
+        for old in [
+            vec![],
+            vec![Color32::BLUE],
+            vec![Color32::BLUE, Color32::RED],
+            vec![Color32::RED, Color32::BLUE],
+        ] {
+            assert_eq!(
+                same_stops(&old, &current),
+                old == current.iter().map(|hex| hex.0).collect::<Vec<_>>()
+            );
+        }
+    }
+
+    #[test]
+    fn borrowed_backdrop_inputs_match_their_owned_keys() {
+        let cover = Source::File {
+            path: Path::new("cover.png"),
+            dir: Some(Path::new("art")),
+            blur: 2.0f32.to_bits(),
+            saturation: 0.8f32.to_bits(),
+        };
+        let other = Source::File {
+            path: Path::new("other.png"),
+            dir: Some(Path::new("art")),
+            blur: 2.0f32.to_bits(),
+            saturation: 0.8f32.to_bits(),
+        };
+        let movie = Source::Movie(egui::TextureId::Managed(7));
+        for source in [&cover, &other, &movie] {
+            let owned = source.clone().owned();
+            assert!(&owned.borrowed() == source);
+            assert!((owned.borrowed() == cover) == std::ptr::eq(source, &cover));
+        }
+    }
 
     #[test]
     fn a_copied_theme_gets_its_new_name_and_keeps_the_rest() {
