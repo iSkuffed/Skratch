@@ -8,7 +8,7 @@ A small, native, vinyl-themed music player and library for Linux and Windows. Yo
 
 Smoother videos of both themes, and of a moving cover, are on the [website](https://iskuffed.github.io/Skratch/).
 
-![Choosing the square of a video for a moving cover; the song and the picture are made up](docs/media/moving-cover.jpg)
+![Now Playing with a moving cover for Death Race for Love](docs/media/moving-cover.jpg)
 
 ## Features
 
